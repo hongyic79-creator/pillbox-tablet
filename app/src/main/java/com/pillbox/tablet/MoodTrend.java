@@ -12,29 +12,34 @@ final class MoodTrend {
         Level(String title) { this.title = title; }
     }
 
-    final int[] scores;
+    final int[] scores, timeline;
+    final int lowStreak;
+    final boolean comparable, drop;
     final int recentDays, baselineDays;
     final double recentMedian, baselineMedian;
     final Level level;
     final String reason;
 
-    private MoodTrend(int[] scores, List<Integer> recent, List<Integer> baseline) {
-        this.scores = scores;
+    private MoodTrend(int[] timeline, List<Integer> recent, List<Integer> baseline) {
+        this.timeline = timeline;
+        scores = Arrays.copyOfRange(timeline, 28, 35);
         recentDays = recent.size();
         baselineDays = baseline.size();
         recentMedian = median(recent);
         baselineMedian = median(baseline);
-        boolean sustainedLow = scores[4] > 0 && scores[4] <= 2
-            && scores[5] > 0 && scores[5] <= 2 && scores[6] > 0 && scores[6] <= 2;
-        boolean enoughData = recentDays >= 3 && baselineDays >= 7;
-        boolean drop = enoughData && baselineMedian - recentMedian >= 1.0;
+        int low = 0;
+        for (int i = scores.length - 1; i >= 0 && scores[i] >= 1 && scores[i] <= 2; i--) low++;
+        lowStreak = low;
+        boolean sustainedLow = lowStreak >= 3;
+        comparable = recentDays >= 3 && baselineDays >= 7;
+        drop = comparable && baselineMedian - recentMedian >= 1.0;
         if (drop && sustainedLow) {
             level = Level.CONTACT;
             reason = "最近连续 3 天自评为 1–2 分，本周中位数比个人基线低至少 1 分。";
         } else if (drop || sustainedLow) {
             level = Level.WATCH;
             reason = drop ? "本周中位数比个人基线低至少 1 分。" : "最近连续 3 天自评为 1–2 分。";
-        } else if (!enoughData) {
+        } else if (!comparable) {
             level = Level.INSUFFICIENT;
             reason = "趋势比较需要本周至少 3 天、前 28 天至少 7 天的自评。漏记不会算作低分。";
         } else {
@@ -57,19 +62,20 @@ final class MoodTrend {
             latest.put(day,at);
             daily.put(day,score);
         }
-        int[] scores = new int[7];
+        int[] timeline = new int[35];
         List<Integer> recent = new ArrayList<>(), baseline = new ArrayList<>();
         for (Map.Entry<LocalDate,Integer> date : daily.entrySet()) {
             int age = (int) ChronoUnit.DAYS.between(date.getKey(),today);
             int score = date.getValue();
+            timeline[34-age] = score;
             if (age < 7) {
-                scores[6-age] = score;
+
                 recent.add(score);
             } else {
                 baseline.add(score);
             }
         }
-        return new MoodTrend(scores,recent,baseline);
+        return new MoodTrend(timeline,recent,baseline);
     }
 
     static LocalDate day(JSONObject entry, ZoneId zone) {

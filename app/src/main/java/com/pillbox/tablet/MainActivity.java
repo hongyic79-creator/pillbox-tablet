@@ -18,6 +18,7 @@ import android.speech.*;
 import android.view.*;
 import android.widget.*;
 import java.io.File;
+import java.io.InputStream;
 import java.lang.ref.WeakReference;
 import java.time.*;
 import java.util.*;
@@ -26,6 +27,7 @@ import org.json.*;
 
 public class MainActivity extends Activity {
     private static final int INK=0xff172f29, GREEN=0xff196655, MUTED=0xff526a60, PAPER=0xffeff4ee;
+    private static final int OCR_CAMERA=5, OCR_GALLERY=6;
     private static final String[] PAGES={"今日", "用药计划", "记录与趋势", "心理周报", "语音与识图", "设备"};
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -522,23 +524,35 @@ public class MainActivity extends Activity {
     }
 
     private void renderMoodSummary(LinearLayout[] columns,LocalDate today,ZoneId zone,MoodTrend trend){
-        LinearLayout notices=card(columns[0],moodPreview?"示例分级结果":"关注提醒");
+        LinearLayout notices=card(columns[0],moodPreview?"示例分级结果":"关注分级");
         int color=trend.level==MoodTrend.Level.CONTACT?0xff964a33:trend.level==MoodTrend.Level.WATCH?0xff875800:GREEN;
-        text(notices,trend.level.title,20,color).setTypeface(null,Typeface.BOLD);
+        text(notices,trend.level.title,22,color).setTypeface(null,Typeface.BOLD);
         text(notices,trend.reason,16,MUTED);
-        if(!moodPreview && trend.level==MoodTrend.Level.CONTACT) text(notices,"如果你愿意，可以向信任的人说说最近的感受。",16,INK);
+        LinearLayout evidence=card(columns[0],"分级依据");
+        text(evidence,"连续低分  "+trend.lowStreak+" 天",18,INK);
+        text(evidence,"自评 1–2 分计入，漏记会中断连续天数。",14,MUTED);
+        text(evidence,trend.comparable?(trend.drop?"较个人基线下降至少 1 分":"较个人基线未下降 1 分"):"本周与基线样本暂不足",18,INK);
+        text(evidence,"基线来自本周之前 28 天，不含本周。",14,MUTED);
         if(!moodPreview) button(notices,"检查服务端提醒",()->pullAlerts(true));
-        LinearLayout week=card(columns[1],"近 7 天心情周报");
-        text(week,"已记录 "+trend.recentDays+"/7 天   ·   基线 "+trend.baselineDays+"/28 天",17,INK);
-        text(week,"近 7 天中位数 "+trend.display(trend.recentMedian)+"   ·   个人基线 "+trend.display(trend.baselineMedian),16,MUTED);
-        for(int i=0;i<trend.scores.length;i++) {
-            int score=trend.scores[i];
-            text(week,today.minusDays(6-i)+"   "+(score==0?"未记录":score+" / 5"),14,MUTED);
-            if(score==0) continue;
-            ProgressBar bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-            bar.setMax(5);bar.setProgress(score);
-            week.addView(bar,new LinearLayout.LayoutParams(-1,dp(8)));
+
+        LinearLayout week=card(columns[1],"心情趋势与个人基线");
+        text(week,"评分 1–5 分   ·   每天取最后一次自评",14,MUTED);
+        LinearLayout metrics=layout(LinearLayout.HORIZONTAL);
+        week.addView(metrics,new LinearLayout.LayoutParams(-1,-2));
+        moodMetric(metrics,"本周中位数",trend.display(trend.recentMedian),GREEN);
+        moodMetric(metrics,"个人基线",trend.display(trend.baselineMedian),INK);
+        double delta=trend.recentMedian-trend.baselineMedian;
+        String change=trend.comparable?(delta==0?"0.0":String.format(Locale.ROOT,"%+.1f",delta)):"—";
+        moodMetric(metrics,"较基线变化",change,trend.drop?0xff964a33:INK);
+        if(trend.recentDays+trend.baselineDays>0){
+            week.addView(new MoodChart(this,trend,today),new LinearLayout.LayoutParams(-1,dp(190)));
+            text(week,"左侧 28 天基线窗口   ·   浅底为近 7 天   ·   虚线为基线中位数",13,MUTED);
+        }else{
+            text(week,"记录第一次心情后，这里会出现趋势。",15,MUTED);
         }
+        text(week,"记录覆盖率",16,INK).setTypeface(null,Typeface.BOLD);
+        moodCoverage(week,"近 7 天",trend.recentDays,7);
+        moodCoverage(week,"基线窗口",trend.baselineDays,28);
         if(moodPreview){
             text(week,"示例周报仅供演示，无需联网。",15,MUTED);
             return;
@@ -558,6 +572,25 @@ public class MainActivity extends Activity {
             if("statistics".equals(report.optString("source"))) text(week,"统计摘要",15,MUTED);
             text(week,report.optString("summary"),17,INK);
         }
+    }
+    private void moodMetric(LinearLayout row,String label,String value,int color){
+        LinearLayout tile=layout(LinearLayout.VERTICAL);
+        tile.setPadding(dp(8),dp(8),dp(8),dp(8));
+        tile.setBackground(shape(0xffedf4f0,12));
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(0,-1,1);
+        params.setMarginEnd(dp(5));
+        row.addView(tile,params);
+        text(tile,label,13,MUTED);
+        text(tile,value,24,color).setTypeface(null,Typeface.BOLD);
+    }
+
+    private void moodCoverage(LinearLayout target,String name,int count,int total){
+        text(target,name+"   "+count+"/"+total+" 天",14,MUTED);
+        ProgressBar bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(total);
+        bar.setProgress(count);
+        bar.setContentDescription(name+"已记录 "+count+" 天，总计 "+total+" 天");
+        target.addView(bar,new LinearLayout.LayoutParams(-1,dp(8)));
     }
     private void recordMood(LocalDate day,ZoneId zone,int score,String label) {
         if(!day.equals(LocalDate.now(zone))) { render(); return; }
@@ -612,8 +645,9 @@ public class MainActivity extends Activity {
         });
         if(!answer.isEmpty()) text(voice,answer,18,INK);
         LinearLayout camera=card(page,"图像转文字");
-        text(camera,"使用平板摄像头拍摄文字，确认后发送到 OCR 服务。",16,MUTED);
+        text(camera,"拍摄文字或从相册选图，确认后发送到 OCR 服务。",16,MUTED);
         button(camera,"拍照识字",this::capture);
+        button(camera,"从相册选图",this::selectPhoto);
         if(!ocr.isEmpty()) text(camera,ocr,18,INK).setTextIsSelectable(true);
     }
     private void startSpeech() {
@@ -652,43 +686,97 @@ public class MainActivity extends Activity {
         Intent intent=new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT,uri)
             .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_READ_URI_PERMISSION);
         intent.setClipData(ClipData.newRawUri("OCR",uri));
-        try{startActivityForResult(intent,5);}catch(ActivityNotFoundException missing){message("平板没有可用的相机应用。");}
+        try{startActivityForResult(intent,OCR_CAMERA);}catch(ActivityNotFoundException missing){message("平板没有可用的相机应用。");}
     }
+    private void selectPhoto(){
+        if(Build.VERSION.SDK_INT>=33){
+            try{
+                startActivityForResult(new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*"),OCR_GALLERY);
+                return;
+            }catch(ActivityNotFoundException ignored){ }
+        }
+        Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("image/*");
+        try{startActivityForResult(picker,OCR_GALLERY);}
+        catch(ActivityNotFoundException missing){message("平板没有可用的图片选择器。");}
+    }
+
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
-        if(request!=5) return;
-        File photo=CaptureProvider.image(this);
-        if(result!=RESULT_OK || !photo.exists()){photo.delete();return;}
-        new AlertDialog.Builder(this).setTitle("发送照片进行文字识别？").setMessage("照片会发送到此 App 配置的后端。")
-            .setNegativeButton("取消",(d,w)->photo.delete()).setOnCancelListener(d->photo.delete())
+        if(request==OCR_CAMERA){
+            File photo=CaptureProvider.image(this);
+            if(result!=RESULT_OK || !photo.isFile()){photo.delete();return;}
+            confirmOcr(Uri.fromFile(photo),photo);
+        }else if(request==OCR_GALLERY && result==RESULT_OK){
+            Uri selected=data==null?null:data.getData();
+            if(selected==null || !"content".equals(selected.getScheme())){
+                message("没有读取到所选图片。");return;
+            }
+            confirmOcr(selected,null);
+        }
+    }
+
+    private void confirmOcr(Uri source,File temporaryPhoto){
+        Runnable cleanup=()->{if(temporaryPhoto!=null) temporaryPhoto.delete();};
+        new AlertDialog.Builder(this).setTitle("识别这张图片？")
+            .setMessage("确认后，所选图片会发送到已配置的 OCR 后端。")
+            .setNegativeButton("取消",(d,w)->cleanup.run()).setOnCancelListener(d->cleanup.run())
             .setPositiveButton("识别",(d,w)->{
-                if(busy>0 || token.isEmpty()){photo.delete();message("请先设置服务，或等待当前请求完成。");return;}
+                if(busy>0 || token.isEmpty()){cleanup.run();message("请先连接药箱，或等待当前请求完成。");return;}
                 run(api->{
-                    try {
-                        BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;
-                        BitmapFactory.decodeFile(photo.getPath(),options);
-                        int scale=1;while(Math.max(options.outWidth,options.outHeight)/scale>1600) scale*=2;
-                        options.inJustDecodeBounds=false; options.inSampleSize=scale;
-                        Bitmap bitmap=BitmapFactory.decodeFile(photo.getPath(),options);
-                        if(bitmap==null) throw new java.io.IOException("照片无法读取");
-                        bitmap=rotateOcrPhoto(photo,bitmap);
+                    Bitmap bitmap=null;
+                    try{
+                        bitmap=loadOcrBitmap(source);
                         java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
-                        bitmap.compress(Bitmap.CompressFormat.JPEG,82,bytes);bitmap.recycle();
-                        return api.post("/v1/ocr",obj("contentType","image/jpeg","imageBase64",android.util.Base64.encodeToString(bytes.toByteArray(),android.util.Base64.NO_WRAP)));
-                    }finally{photo.delete();}
+                        if(!bitmap.compress(Bitmap.CompressFormat.JPEG,82,bytes)) throw new java.io.IOException("图片编码失败");
+                        String encoded=android.util.Base64.encodeToString(bytes.toByteArray(),android.util.Base64.NO_WRAP);
+                        return api.post("/v1/ocr",obj("contentType","image/jpeg","imageBase64",encoded));
+                    }finally{
+                        if(bitmap!=null) bitmap.recycle();
+                        cleanup.run();
+                    }
                 },response->{
                     ocr=response.getString("text");
-                    notice=ocr.isEmpty()?"没有识别到文字，请重新拍摄。":"文字识别完成。";
+                    notice=ocr.isEmpty()?"没有识别到文字，请换一张更清晰的图片。":"文字识别完成。";
                     render();
                 });
             }).show();
     }
 
-    private Bitmap rotateOcrPhoto(File photo, Bitmap bitmap) {
+    private Bitmap loadOcrBitmap(Uri source) throws java.io.IOException {
+        if(Build.VERSION.SDK_INT>=28){
+            ImageDecoder.Source input=ImageDecoder.createSource(getContentResolver(),source);
+            return ImageDecoder.decodeBitmap(input,(decoder,info,unused)->{
+                int width=info.getSize().getWidth(),height=info.getSize().getHeight();
+                double scale=Math.min(1,1600.0/Math.max(width,height));
+                decoder.setTargetSize(Math.max(1,(int)(width*scale)),Math.max(1,(int)(height*scale)));
+                decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            });
+        }
+        BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;
+        try(InputStream input=openOcrImage(source)){BitmapFactory.decodeStream(input,null,options);}
+        int length=Math.max(options.outWidth,options.outHeight);
+        if(length<=0) throw new java.io.IOException("图片无法读取");
+        options.inSampleSize=1;
+        while(length/options.inSampleSize>1600) options.inSampleSize*=2;
+        options.inJustDecodeBounds=false;
+        Bitmap bitmap;
+        try(InputStream input=openOcrImage(source)){bitmap=BitmapFactory.decodeStream(input,null,options);}
+        if(bitmap==null) throw new java.io.IOException("图片无法读取");
+        return rotateOcrPhoto(source,bitmap);
+    }
+
+    private InputStream openOcrImage(Uri source) throws java.io.IOException {
+        InputStream input=getContentResolver().openInputStream(source);
+        if(input==null) throw new java.io.IOException("所选图片无法读取");
+        return input;
+    }
+
+    private Bitmap rotateOcrPhoto(Uri source, Bitmap bitmap) {
         Matrix transform=new Matrix();
         int orientation;
-        try{
-            orientation=new ExifInterface(photo.getPath()).getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL);
+        try(InputStream input=openOcrImage(source)){
+            orientation=new ExifInterface(input).getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL);
         }catch(java.io.IOException invalid){
             return bitmap;
         }
