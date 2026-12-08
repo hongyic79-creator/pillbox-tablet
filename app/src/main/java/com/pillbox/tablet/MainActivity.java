@@ -427,7 +427,7 @@ public class MainActivity extends Activity {
             week.addView(bar,new LinearLayout.LayoutParams(-1,dp(8)));
         }
         text(week,"根据主动自评总结变化，供个人回顾。",15,MUTED);
-        button(week,"请求 AI 周报解读",()->{
+        button(week,"生成服务端周报",()->{
             if(trend.recentDays==0){message("请先保存至少一条 1–5 分心情记录。");return;}
             new AlertDialog.Builder(this).setTitle("发送本周自评与趋势摘要？")
                 .setNegativeButton("取消",null).setPositiveButton("发送",(d,w)->run(api->api.post("/v1/mood/weekly",
@@ -437,7 +437,10 @@ public class MainActivity extends Activity {
                             "recentMedian",trend.jsonNumber(trend.recentMedian),"baselineMedian",trend.jsonNumber(trend.baselineMedian)))),
                     data->{report=data;render();})).show();
         });
-        if(report.has("summary")) text(week,report.optString("summary"),17,INK);
+        if(report.has("summary")) {
+            if("statistics".equals(report.optString("source"))) text(week,"统计摘要",15,MUTED);
+            text(week,report.optString("summary"),17,INK);
+        }
     }
     private void recordMood(LocalDate day,ZoneId zone,int score,String label) {
         if(!day.equals(LocalDate.now(zone))) { render(); return; }

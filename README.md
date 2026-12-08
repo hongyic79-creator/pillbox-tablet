@@ -1,6 +1,6 @@
 # 智能药箱平板端
 
-本仓库包含两个独立 Android 工程。根目录为智能药箱平板端；手机端请打开 [智能药箱子女端](PillboxFamily/README.md)。
+本仓库包含两个独立 Android 工程。根目录为智能药箱平板端；手机端请打开 [智能药箱子女端](PillboxFamily/README.md)。两端共用的 HTTPS 服务见 [后端部署说明](Backend/README.md)。
 
 这是部署在 vivo Android 平板上的原生应用工程。可用宽度达到 760dp 时采用侧栏，首页和心理周报使用双栏；窄屏使用可横滑导航和单列内容。平板提供麦克风、摄像头、通知和屏幕。ESP32-S3-BOX-3 控制药箱内部硬件。照片中的 DOCK 和 SENSOR 是扩展附件，不能据此确定电机、称重芯片、血氧仪协议或 GPIO 分配。
 
@@ -51,9 +51,9 @@
 | GET /user/nodes/params?node_id=… | 查询中的设备 ID | `Medication_Plan` 及固件公布的参数 |
 | PUT /user/nodes/params?node_id=… | `{"Medication_Plan":{"Open_Box":3}}`；或其中的 `"药盒开关":true`；或 `"Notify_User_One":true`、`"Notify_User_Two":false` | HTTP 状态；参数回读；实物动作需现场确认 |
 
-RainMaker 的 `node_id` 由团队后端映射到业务 `deviceId`。旧联调的 0–7 是固件原始档位；远程计划的物理药格约定 1–7。团队需要确认档位 0 的动作及档位到实际药格的映射。
+RainMaker 的 `node_id` 用于独立联调面板；本仓库后端使用自己的业务 `deviceId` 和固件令牌。旧联调的 0–7 是固件原始档位；远程计划的物理药格约定 1–7。团队需要确认档位 0 的动作及档位到实际药格的映射。
 
-## 团队后端接口（待实现的对接约定）
+## 团队后端接口
 
 下列接口由本 App 发起。HTTPS + JSON UTF-8，认证头 `Authorization: Bearer <token>`。平板不持有模型 API Key。时间戳使用 UTC ISO 8601（如 `2026-12-04T07:00:00Z`）。业务 ID 为稳定的非空字符串，事件 ID 在账号范围内全局唯一；设备 ID 来自绑定。成功返回 JSON，失败用 4xx/5xx，版本冲突用 409；建议错误体 `{"code":"REVISION_CONFLICT","message":"请重新拉取计划"}`。地址可以含服务前缀。
 
@@ -82,7 +82,7 @@ RainMaker 的 `node_id` 由团队后端映射到业务 `deviceId`。旧联调的
 | GET /v1/devices/{deviceId}/samples?days=30 | 近 30 天 | `{"items":[{"id":"s-1","at":"2026-12-04T00:00:00Z","metric":"spo2","value":97,"unit":"%","source":"oximeter"}]}` |
 | GET /v1/devices/{deviceId}/trends?metric=spo2&days=7&baselineDays=28 | 指标与时间窗口 | `{"currentMean":97,"baselineMean":96.5,"points":[{"at":"2026-12-04T00:00:00Z","value":97}]}`；缺失均值为 null，点按时间升序 |
 
-固件到后端至少上报 `deviceId, id, at, type, planId, executionId, bay, result`，可选 `faultCode`。建议事件类型 `dispensed / taken / missed / fault`；出药成功只能上报 `dispensed`，有实际取药证据或人工确认后才有 `taken`。血氧来源上传 `deviceId, id, at, metric, value, unit, source`，可增加 `quality`；设备无有效信号时不送伪造零值。基线约定为当前 7 天之前的独立 28 天窗口，按有效测量聚合。固件上行的 MQTT topic、QoS 和鉴权方式需与固件团队定稿。
+固件到后端至少上报 `deviceId, id, at, type, planId, executionId, bay, result`，可选 `faultCode`。建议事件类型 `dispensed / taken / missed / fault`；出药成功只能上报 `dispensed`，有实际取药证据或人工确认后才有 `taken`。血氧来源上传 `deviceId, id, at, metric, value, unit, source`，可增加 `quality`；设备无有效信号时不送伪造零值。基线约定为当前 7 天之前的独立 28 天窗口，按有效测量聚合。本仓库后端提供 HTTPS 固件上行接口，路径和令牌见部署说明。
 
 ### 助手、OCR、周报及提醒
 

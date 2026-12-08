@@ -6,7 +6,7 @@
 
 用 Android Studio 打开 `E:/PillboxTablet/PillboxFamily`（从 GitHub 克隆后打开仓库下的 `PillboxFamily`），使用 Gradle JDK 17 或 21、Android SDK 35。最低系统版本为 Android 8.0。运行后在「设备」页配置真实 HTTPS 服务，再绑定药箱。
 
-计划和记录互通见[两端联调流程](../README.md#两端真实设备联调)。
+计划和记录互通见[两端联调流程](../README.md#两端真实设备联调)。服务启动和令牌签发见[后端部署说明](../Backend/README.md)。
 
 ## 家庭账号对接
 

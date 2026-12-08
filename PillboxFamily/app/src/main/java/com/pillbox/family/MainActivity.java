@@ -258,15 +258,16 @@ public class MainActivity extends Activity {
             button(account,"断开当前会话",()->{clear();done("已清除本机连接和数据缓存。");});
             return;
         }
-        text(account,"输入家庭账号令牌和设备绑定码。连接与草稿保留在本次会话。",15,MUTED);
+        text(account,"输入家庭账号令牌。首次连接需要设备绑定码，已绑定的令牌可直接重新连接。",15,MUTED);
         EditText endpoint=field(account,"HTTPS 后端地址","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         EditText secret=field(account,"家庭账号令牌","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        EditText code=field(account,"设备绑定码","",InputType.TYPE_CLASS_TEXT);
+        EditText code=field(account,"设备绑定码（首次连接）","",InputType.TYPE_CLASS_TEXT);
         button(account,"连接并绑定",()->{
             if(busy){show("请等待当前请求。");return;}
             String url=value(endpoint), key=value(secret), pairing=value(code);
-            if(url.isEmpty()||key.isEmpty()||pairing.isEmpty()){show("请填写后端地址、令牌和绑定码。");return;}
-            start(url,key,api->api.post("/v1/devices/bind",obj("pairingCode",pairing)),data->{
+            if(url.isEmpty()||key.isEmpty()){show("请填写后端地址和令牌。");return;}
+            JSONObject body=pairing.isEmpty()?new JSONObject():obj("pairingCode",pairing);
+            start(url,key,api->api.post("/v1/devices/bind",body),data->{
                 String bound=data.getString("deviceId");
                 if(bound.trim().isEmpty()) throw new JSONException("服务器返回空设备编号");
                 base=url;token=key;id=bound;tab=0;done("家庭药箱已绑定。");
