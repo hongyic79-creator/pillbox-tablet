@@ -94,8 +94,8 @@ public class MainActivity extends Activity {
         nav.setPadding(dp(12),dp(14),dp(12),dp(12));
         if (wide) {
             root.addView(nav,new LinearLayout.LayoutParams(dp(200),-1));
-            text(nav,"栖盒",30,Color.WHITE);
-            text(nav,"智能药箱",15,0xffb6d6c6);
+            text(nav,"智能药箱",26,Color.WHITE);
+            text(nav,"平板端",15,0xffb6d6c6);
         } else {
             HorizontalScrollView horizontal=new HorizontalScrollView(this);
             horizontal.setFillViewport(true);

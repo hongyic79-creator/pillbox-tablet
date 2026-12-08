@@ -4,3 +4,7 @@ local.properties
 **/build/
 *.apk
 *.jks
+
+**/.gradle/
+**/.idea/
+**/local.properties
