@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { hash, transaction } from './store.mjs';
 
 const DAY = 86_400_000;
@@ -72,6 +72,31 @@ export function createApi(db, { provider } = {}) {
     revision: device.revision, tabletRevision: device.tablet_revision, appliedRevision: device.applied_revision,
     timezone: device.timezone, tabletSync: true, plans: JSON.parse(device.plans),
   });
+  async function activate(request) {
+    const { code, installation, role } = await body(request, 4096);
+    requireValue(typeof code === 'string' && /^[A-Za-z0-9_-]{22}$/.test(code)
+      && typeof installation === 'string' && /^[A-Za-z0-9_-]{43}$/.test(installation)
+      && roles.includes(role), 'Invalid activation request');
+    return transaction(db, () => {
+      const codeHash = hash(code), requestHash = hash(installation);
+      const invite = db.prepare('SELECT * FROM invites WHERE code_hash=?').get(codeHash);
+      requireValue(invite && invite.role === role && invite.expires_at >= Date.now(),
+        'Activation code is invalid or expired', 403);
+      const token = createHmac('sha256', installation).update('pillbox-activation-v1:' + code).digest('base64url');
+      if (invite.credential_id) {
+        const previous = db.prepare('SELECT revoked FROM credentials WHERE id=?').get(invite.credential_id);
+        requireValue(invite.request_hash === requestHash && previous && !previous.revoked,
+          'Activation code has already been used', 409);
+      } else {
+        const credentialId = randomUUID();
+        db.prepare('INSERT INTO credentials(id,token_hash,device_id,role,bound) VALUES(?,?,?,?,1)')
+          .run(credentialId, hash(token), invite.device_id, role);
+        db.prepare('UPDATE invites SET request_hash=?,credential_id=? WHERE code_hash=?')
+          .run(requestHash, credentialId, codeHash);
+      }
+      return { deviceId: invite.device_id, token };
+    });
+  }
   async function bind(request, user) {
     requireValue(roles.includes(user.role), 'Only apps bind with a pairing code', 403);
     const { pairingCode } = await body(request);
@@ -238,6 +263,7 @@ export function createApi(db, { provider } = {}) {
       const url = new URL(request.url, 'http://localhost');
       const path = url.pathname;
       if (method === 'GET' && path === '/healthz') return json(response, 200, { status: 'ok' });
+      if (method === 'POST' && path === '/v1/activate') return json(response, 200, await activate(request));
       const user = authorize(request);
       if (method === 'POST' && path === '/v1/devices/bind') return json(response, 200, await bind(request, user));
       if (method === 'POST' && ['/v1/chat', '/v1/ocr', '/v1/mood/weekly'].includes(path)) {

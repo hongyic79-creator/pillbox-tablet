@@ -4,17 +4,17 @@
 
 ## 打开与连接
 
-用 Android Studio 打开 `E:/PillboxTablet/PillboxFamily`（从 GitHub 克隆后打开仓库下的 `PillboxFamily`），使用 Gradle JDK 17 或 21、Android SDK 35。最低系统版本为 Android 8.0。运行后在「设备」页配置真实 HTTPS 服务，再绑定药箱。
+用 Android Studio 打开 `E:/PillboxTablet/PillboxFamily`（从 GitHub 克隆后打开仓库下的 `PillboxFamily`），使用 Gradle JDK 17 或 21、Android SDK 35。最低系统版本为 Android 8.0。运行后在「设备」页输入安装码或粘贴管理员给的完整安装链接，再点「连接药箱」。重新打开 App 会自动恢复连接。
 
 计划和记录互通见[两端联调流程](../README.md#两端真实设备联调)。服务启动和令牌签发见[后端部署说明](../Backend/README.md)。
 
 ## 家庭账号对接
 
-真实连接使用 HTTPS、UTF-8 JSON 和 `Authorization: Bearer <家庭账号令牌>`。令牌由团队后端发放，后端校验家庭成员与设备的授权关系。令牌、会话缓存和未提交草稿保留在当前 App 会话。真实提醒在页面主动刷新，手机后台推送需要单独的服务接入。
+真实连接使用 HTTPS、UTF-8 JSON 和 `Authorization: Bearer <家庭账号令牌>`。令牌由团队后端在激活时签发并在设备上加密保存。未提交草稿保留在当前 App 会话。真实提醒在页面主动刷新，手机后台推送需要单独的服务接入。
 
 | 请求 | 数据 |
 |---|---|
-| POST /v1/devices/bind | 发送 `{"pairingCode":"家庭绑定码"}`，接收 `{"deviceId":"box-01"}` |
+| POST /v1/activate | 用安装码和本机安装标识激活，接收设备 ID 与令牌 |
 | GET /v1/devices/{id}/status | 读取 `online` |
 | GET /v1/devices/{id}/plans | 读取 `revision`、`appliedRevision`、`plans` 和可选的 `timezone` |
 | POST /v1/devices/{id}/plans | 提交 `baseRevision`、设备计划时区 `timezone` 和完整 `plans`，返回新版本和回执 |

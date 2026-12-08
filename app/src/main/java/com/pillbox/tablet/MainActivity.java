@@ -1,6 +1,7 @@
 package com.pillbox.tablet;
 
 import android.Manifest;
+import com.pillbox.connection.Connection;
 import android.app.*;
 import android.content.*;
 import android.content.pm.PackageManager;
@@ -46,6 +47,8 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         prefs=getSharedPreferences("tablet",0);
         removeLegacyDemoBinding();
+        Connection connection=Connection.restore(this);
+        if(connection!=null) useConnection(connection);
         plans=load("plans"); takes=load("takes"); samples=load("samples"); moods=load("moods");
         render();
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) {
@@ -157,7 +160,7 @@ public class MainActivity extends Activity {
         hero.setBackground(shape(0xff196655,24));
         text(hero,"今日用药",20,Color.WHITE);
         text(hero,LocalDate.now().toString(),34,Color.WHITE).setTypeface(null,Typeface.BOLD);
-        text(hero,"计划 " + plans.length()+" 项  ·  设备 "+prefs.getString("device","未绑定"),16,0xffddf1e8);
+        text(hero,"计划 " + plans.length()+" 项  ·  设备 "+(token.isEmpty()?"未连接":prefs.getString("device","未绑定")),16,0xffddf1e8);
         LinearLayout list=card(columns[1],"每日安排");
         if (plans.length()==0) text(list,"添加计划后，这里会显示用药时间。",17,MUTED);
         for (int i=0;i<plans.length();i++) {
@@ -285,7 +288,7 @@ public class MainActivity extends Activity {
         button(records,"同步设备记录",()->run(api->api.get(devicePath()+"/events?days=30"),data->{
             takes=merge(takes,data.getJSONArray("items")); save("takes",takes); render();
         }));
-        if(!prefs.getString("device","").isEmpty()) button(records,"上传人工服药记录",this::uploadManualRecords);
+        if(!token.isEmpty()) button(records,"上传人工服药记录",this::uploadManualRecords);
         button(records,"手动确认一项服药",()->{
             if(plans.length()==0){message("请先添加用药计划。");return;}
             String[] choices=new String[plans.length()];
@@ -295,7 +298,7 @@ public class MainActivity extends Activity {
                 JSONObject entry=obj("id",UUID.randomUUID().toString(),"at",Instant.now().toString(),"name",p.optString("name"),
                     "type","taken","source","manual","planId",p.optString("id"));
                 takes.put(entry);
-                if(!prefs.getString("device","").isEmpty()){
+                if(!token.isEmpty()){
                     String queueKey="manual-outbox:"+syncScope();
                     JSONArray pending=load(queueKey);
                     pending.put(entry);
@@ -562,44 +565,58 @@ public class MainActivity extends Activity {
             }).show();
     }
 
+    private void useConnection(Connection connection) {
+        String prior=prefs.getString("device","");
+        boolean changed=!prior.isEmpty() && (!prior.equals(connection.device)
+            || !prefs.getString("base","").equals(connection.address));
+        android.content.SharedPreferences.Editor update=prefs.edit().putString("base",connection.address)
+            .putString("device",connection.device);
+        if(changed){
+            AlertSync.disable(this);
+            update.remove("takes").remove("samples");
+            takes=new JSONArray();samples=new JSONArray();trend=new JSONObject();report=new JSONObject();
+        }
+        update.apply();
+        token=connection.token;
+    }
+
     private void devices() {
-        LinearLayout cloud=card(page,"服务与设备绑定");
-        EditText base=field(cloud,"团队后端 HTTPS 地址",prefs.getString("base",""),17);
-        EditText key=field(cloud,"后端访问令牌",token,129); key.setSaveEnabled(false);
-        button(cloud,"保存服务设置",()->{
-            try{String endpoint=value(base);new Api(endpoint,value(key)); if(value(key).isEmpty()) throw new IllegalArgumentException("请输入后端访问令牌。");
-                if(!endpoint.equals(prefs.getString("base",""))) {
-                    prefs.edit().remove("device").apply(); trend=new JSONObject(); report=new JSONObject();
-                }
-                AlertSync.disable(this);
-                prefs.edit().putString("base",endpoint).apply();token=value(key);notice="设置已保存，令牌保留在当前会话。";render();
-            }catch(IllegalArgumentException error){message(error.getMessage());}
-        });
-        button(cloud,AlertSync.enabled(this)?"关闭后台提醒检查":"开启后台提醒检查",()->{
-            if(AlertSync.enabled(this)){AlertSync.disable(this);notice="已关闭后台提醒检查。";render();return;}
-            if(token.isEmpty() || prefs.getString("device","").isEmpty()){message("请先保存令牌并绑定设备。");return;}
-            try {AlertSync.enable(this,token);notice="已启用后台提醒检查。";render();}
-            catch(Exception error){message(error.getMessage());}
-        });
-        text(cloud,"当前设备   "+prefs.getString("device","未绑定"),17,INK);
-        EditText code=field(cloud,"设备绑定码","",1);
-        button(cloud,"绑定设备",()->{
-            String pairing=value(code);
-            if(pairing.isEmpty()){message("请输入绑定码。");return;}
-            run(api->api.post("/v1/devices/bind",obj("pairingCode",pairing)),data->{
-                String id=data.getString("deviceId");
-                if(id.trim().isEmpty()) throw new JSONException("设备 ID 为空");
-                if(!id.equals(prefs.getString("device",""))){
-                    AlertSync.disable(this);
-                    prefs.edit().remove("takes").remove("samples").apply();
-                    takes=new JSONArray();samples=new JSONArray();trend=new JSONObject();report=new JSONObject();
-                }
-                prefs.edit().putString("device",id).apply(); notice="设备绑定成功。";render();
+        LinearLayout cloud=card(page,"连接药箱");
+        if(token.isEmpty()){
+            boolean predefined=!BuildConfig.DEFAULT_SERVER_URL.isEmpty();
+            EditText code=field(cloud,predefined?"安装码":"管理员给的完整安装链接","",1);
+            code.setSaveEnabled(false);
+            button(cloud,"连接药箱",()->{
+                try {
+                    Connection.Setup setup=Connection.prepare(this,value(code),BuildConfig.DEFAULT_SERVER_URL,"tablet");
+                    start(setup.address,"",api->api.post("/v1/activate",setup.body),data->{
+                        useConnection(Connection.activate(this,setup,data));
+                        tab=0;notice="药箱已连接。";render();
+                        if(plans.length()==0) run(api->api.get(devicePath()+"/plans"),this::applyPlans);
+                    });
+                }catch(Exception invalid){message(invalid.getMessage());}
             });
-        });
-        button(cloud,"查询配网与设备状态",()->run(api->api.get(devicePath()+"/status"),data->{
-            notice="在线："+data.getBoolean("online")+"  ·  配网状态："+data.optString("provisioningState");render();
-        }));
+        }else{
+            text(cloud,"已绑定  "+prefs.getString("device",""),17,INK);
+            button(cloud,"查询设备状态",()->run(api->api.get(devicePath()+"/status"),data->{
+                notice="在线："+data.getBoolean("online")+"  ·  配网状态："+data.optString("provisioningState");
+                render();
+            }));
+            button(cloud,AlertSync.enabled(this)?"关闭后台提醒检查":"开启后台提醒检查",()->{
+                if(AlertSync.enabled(this)){AlertSync.disable(this);notice="已关闭后台提醒检查。";render();return;}
+                try {AlertSync.enable(this,token);notice="已启用后台提醒检查。";render();}
+                catch(Exception error){message(error.getMessage());}
+            });
+            button(cloud,"解除本机连接",()->new AlertDialog.Builder(this).setTitle("解除本机连接？")
+                .setMessage("再次连接需要向管理员领取安装码。平板本地提醒仍按已保存的计划运行。")
+                .setNegativeButton("取消",null).setPositiveButton("解除",(d,w)->{
+                    Connection.clear(this);
+                    AlertSync.disable(this);
+                    token="";
+                    notice="本机连接已解除。";
+                    render();
+                }).show());
+        }
         button(cloud,"打开系统 Wi-Fi 设置",()->startActivity(new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)));
         LinearLayout lab=card(page,"RainMaker 空箱联调");
         text(lab,"使用已绑定 BOX-3 的 RainMaker 账号检查在线、药格和提醒开关。",16,MUTED);
@@ -636,8 +653,11 @@ public class MainActivity extends Activity {
     private interface Response {void accept(JSONObject data) throws Exception;}
     private void run(Request request,Response response){
         if(busy>0){message("请等待当前请求完成。");return;}
-        if(token.isEmpty()){message("请先配置后端地址和访问令牌。");return;}
-        String endpoint=prefs.getString("base",""), session=token;
+        if(token.isEmpty()){message("请先在设备页连接药箱。");return;}
+        start(prefs.getString("base",""),token,request,response);
+    }
+    private void start(String endpoint,String session,Request request,Response response){
+        if(busy>0){message("请等待当前请求完成。");return;}
         busy++; message("正在连接服务…");
         worker.execute(()->{
             try{

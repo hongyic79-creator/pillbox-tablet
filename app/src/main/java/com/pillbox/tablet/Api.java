@@ -39,6 +39,10 @@ final class Api {
                 }
             }
             int status = connection.getResponseCode();
+            if ("/v1/activate".equals(path)) {
+                if (status == 403) throw new IOException("安装码无效、已过期或与应用类型不符。");
+                if (status == 409) throw new IOException("这个安装码已在另一台设备上使用。");
+            }
             if (status < 200 || status >= 300) throw new IOException(method + " " + path + " · HTTP " + status);
             if (status == 204) return new JSONObject();
             try (InputStream stream = connection.getInputStream(); ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {

@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { issueCredential, openStore, transaction } from './store.mjs';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { hash, issueCredential, openStore, transaction } from './store.mjs';
 
 const [command, target, ...options] = process.argv.slice(2);
 
@@ -24,10 +24,28 @@ function execute(db) {
       return ['tablet', 'family', 'firmware'].map(role => issueCredential(db, target, role));
     });
   }
+  if (command === 'invite') {
+    existingDevice(db, target);
+    const [role, endpoint] = options;
+    check(['tablet', 'family'].includes(role) && options.length <= 2, 'Specify tablet or family and optionally an HTTPS URL');
+    const url = endpoint ? new URL(endpoint) : null;
+    check(!url || (url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash), 'Use an HTTPS URL with no query or fragment');
+    const code = randomBytes(16).toString('base64url');
+    const expires = Date.now() + 24 * 60 * 60 * 1000;
+    db.prepare('INSERT INTO invites(code_hash,device_id,role,expires_at) VALUES(?,?,?,?)')
+      .run(hash(code), target, role, expires);
+    if (url) url.hash = code;
+    return { deviceId: target, role, code, setup: url?.href ?? code, expiresAt: new Date(expires).toISOString() };
+  }
   if (command === 'issue') {
     existingDevice(db, target);
     check(['tablet', 'family', 'firmware'].includes(options[0]) && options.length === 1, 'Role must be tablet, family or firmware');
     return issueCredential(db, target, options[0]);
+  }
+  if (command === 'credentials') {
+    existingDevice(db, target);
+    return db.prepare('SELECT id, role, bound, revoked FROM credentials WHERE device_id=?')
+      .all(target);
   }
   if (command === 'revoke') {
     check(typeof target === 'string' && target.length > 0, 'Specify the credential ID');
@@ -45,7 +63,7 @@ function execute(db) {
     db.prepare('INSERT INTO alerts(device_id,id,at,body) VALUES(?,?,?,?)').run(target, alert.id, at, JSON.stringify(alert));
     return { id: alert.id, deviceId: target };
   }
-  throw new Error('Commands: create <device> [timezone] [--enable-auto-dispense] | issue <device> <role> | revoke <credential-id> | alert <device> <level> <message>');
+  throw new Error('Commands: create <device> [timezone] [--enable-auto-dispense] | invite <device> <tablet|family> [https-url] | issue <device> <role> | credentials <device> | revoke <credential-id> | alert <device> <level> <message>');
 }
 
 let db;

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
+import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import { mkdtempSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApi } from './api.mjs';
-import { issueCredential, openStore } from './store.mjs';
+import { hash, issueCredential, openStore } from './store.mjs';
 
 test('device-scoped authentication and persistent synchronization', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'pillbox-test-'));
@@ -52,6 +53,18 @@ test('device-scoped authentication and persistent synchronization', async () => 
       assert.equal((await send(bind, actor, { pairingCode: actor.pairingCode })).deviceId, actor.deviceId);
     }
     assert.equal((await send(bind, family, {})).deviceId, family.deviceId);
+    const code = randomBytes(16).toString('base64url');
+    const installation = randomBytes(32).toString('base64url');
+    db.prepare('INSERT INTO invites(code_hash,device_id,role,expires_at) VALUES(?,?,?,?)')
+      .run(hash(code), 'box-1', 'family', Date.now() + 60_000);
+    await send('/v1/activate', null, { code, installation, role: 'tablet' }, 403);
+    const activation = await send('/v1/activate', null, { code, installation, role: 'family' });
+    assert.equal(activation.deviceId, 'box-1');
+    assert.deepEqual(await send('/v1/activate', null, { code, installation, role: 'family' }), activation);
+    await send('/v1/activate', null, { code, installation: randomBytes(32).toString('base64url'), role: 'family' }, 409);
+    await send(base + '/plans', activation);
+    db.prepare('UPDATE invites SET expires_at=? WHERE code_hash=?').run(Date.now() - 1, hash(code));
+    await send('/v1/activate', null, { code, installation, role: 'family' }, 403);
     await send(base + '/plans', other, undefined, 403);
     assert.equal((await send(base + '/status', family)).online, false);
     const time = '07:00';

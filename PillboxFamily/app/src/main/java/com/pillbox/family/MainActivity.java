@@ -1,5 +1,6 @@
 package com.pillbox.family;
 
+import com.pillbox.connection.Connection;
 import android.app.*;
 import android.content.*;
 import android.content.res.Configuration;
@@ -29,7 +30,17 @@ public class MainActivity extends Activity {
     private JSONArray plans=new JSONArray(), events=new JSONArray(), alerts=new JSONArray();
     private boolean eventsLoaded, alertsLoaded;
 
-    @Override public void onCreate(Bundle state) { super.onCreate(state); render(); }
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        Connection connection=Connection.restore(this);
+        if(connection!=null) useConnection(connection);
+        render();
+        if(connection!=null) refreshOverview();
+    }
+
+    private void useConnection(Connection connection){
+        base=connection.address; token=connection.token; id=connection.device;
+    }
     @Override public void onConfigurationChanged(Configuration config) { super.onConfigurationChanged(config); render(); }
     @Override protected void onDestroy(){ worker.shutdownNow(); super.onDestroy(); }
     private void render(){
@@ -252,31 +263,31 @@ public class MainActivity extends Activity {
     }
 
     private void device(){
-        LinearLayout account=card("连接团队后端");
+        LinearLayout account=card("家庭药箱");
         if(!id.isEmpty()){
-            text(account,"绑定设备  "+id,17,INK);
-            button(account,"断开当前会话",()->{clear();done("已清除本机连接和数据缓存。");});
+            text(account,"已绑定  "+id,17,INK);
+            button(account,"解除本机连接",()->new AlertDialog.Builder(this)
+                .setTitle("解除本机连接？").setMessage("再次连接需要向管理员领取安装码。")
+                .setNegativeButton("取消",null).setPositiveButton("解除",(d,w)->{
+                    clear();done("本机连接已解除。");
+                }).show());
             return;
         }
-        text(account,"输入家庭账号令牌。首次连接需要设备绑定码，已绑定的令牌可直接重新连接。",15,MUTED);
-        EditText endpoint=field(account,"HTTPS 后端地址","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
-        EditText secret=field(account,"家庭账号令牌","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        EditText code=field(account,"设备绑定码（首次连接）","",InputType.TYPE_CLASS_TEXT);
-        button(account,"连接并绑定",()->{
-            if(busy){show("请等待当前请求。");return;}
-            String url=value(endpoint), key=value(secret), pairing=value(code);
-            if(url.isEmpty()||key.isEmpty()){show("请填写后端地址和令牌。");return;}
-            JSONObject body=pairing.isEmpty()?new JSONObject():obj("pairingCode",pairing);
-            start(url,key,api->api.post("/v1/devices/bind",body),data->{
-                String bound=data.getString("deviceId");
-                if(bound.trim().isEmpty()) throw new JSONException("服务器返回空设备编号");
-                base=url;token=key;id=bound;tab=0;done("家庭药箱已绑定。");
-            });
+        boolean predefined=!BuildConfig.DEFAULT_SERVER_URL.isEmpty();
+        EditText code=field(account,predefined?"安装码":"管理员给的完整安装链接","",InputType.TYPE_CLASS_TEXT);
+        button(account,"连接药箱",()->{
+            try{
+                Connection.Setup setup=Connection.prepare(this,value(code),BuildConfig.DEFAULT_SERVER_URL,"family");
+                start(setup.address,"",api->api.post("/v1/activate",setup.body),data->{
+                    useConnection(Connection.activate(this,setup,data));
+                    tab=0;done("家庭药箱已绑定。");refreshOverview();
+                });
+            }catch(Exception invalid){show(invalid.getMessage());}
         });
     }
-
     private void clear(){
         if(busy)return;
+        Connection.clear(this);
         dirty=onlineKnown=eventsLoaded=alertsLoaded=false;
         base=token=id=revision=applied=tabletRevision="";timezone="Asia/Shanghai";
         plans=new JSONArray();events=new JSONArray();alerts=new JSONArray();

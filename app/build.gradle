@@ -1,9 +1,13 @@
 plugins { id 'com.android.application' version '8.7.3' }
+def serverUrl = providers.gradleProperty("pillboxServerUrl").orElse(providers.environmentVariable("PILLBOX_PUBLIC_URL")).getOrElse("")
 android {
+    buildFeatures { buildConfig true }
+    sourceSets.main.java.srcDir(rootProject.file('AndroidShared/src/main/java'))
     namespace 'com.pillbox.tablet'
     compileSdk 35
     defaultConfig {
         applicationId 'com.pillbox.tablet'
+        buildConfigField "String", "DEFAULT_SERVER_URL", groovy.json.JsonOutput.toJson(serverUrl)
         minSdk 26
         targetSdk 35
         versionCode 1

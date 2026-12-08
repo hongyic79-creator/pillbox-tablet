@@ -4,18 +4,20 @@
 
 ## 启动与连接
 
-先在 PowerShell 创建一台业务设备，命令打印三份凭证。凭证只在生成时明文输出，请分别交给对应使用者。
+服务器维护者只需准备一次 HTTPS 地址。首次给家庭接入时，在 PowerShell 创建设备并分别生成两端的一次性安装链接：
 
 ```powershell
 Set-Location E:/PillboxTablet/Backend
 node admin.mjs create box-01 Asia/Shanghai
+node admin.mjs invite box-01 tablet https://pillbox.example.com
+node admin.mjs invite box-01 family https://pillbox.example.com
 ```
 
-- `tablet` 的令牌和绑定码填到平板 App 的「设备」页。先保存后端设置，再绑定。
-- `family` 的令牌和绑定码填到子女 App 的「设备」页。绑定过的令牌可省略绑定码重新连接。
-- `firmware` 的令牌只配置在 ESP32。不同设备要使用不同凭证。
-- 首次绑定码有效期为 24 小时，与相应令牌和角色配套。每个子女账号可以单独发令牌，用 `node admin.mjs issue box-01 family`。丢失令牌时用 `node admin.mjs revoke <凭证ID>` 撤销，再签发新令牌。
+把域名改成已经部署好的后端地址。分别把命令输出的 `setup` 发给平板端和子女端用户。用户只在「设备」页粘贴一次并点「连接药箱」；以后打开 App 自动使用已保存的连接。安装码有效期为 24 小时，限指定角色和首次使用的安装实例。同一安装在有效期内可以重试。安装链接本身能授权设备，按私密信息发送。
 
+如果地址固定，维护者可在打包时给两个 Android 工程设置环境变量 `PILLBOX_PUBLIC_URL`，或在 Gradle 命令附加 `-PpillboxServerUrl=https://pillbox.example.com`。这样用户只需要输入 `invite` 输出的 `code`，不需要完整链接。应用把 HTTPS 地址作为普通配置写入包，设备访问令牌在激活后由服务器签发，保存在 Android Keystore 加密的本机连接中。
+
+`create` 仍会输出旧客户端配对资料和 `firmware` 令牌。新版 App 使用安装码；固件令牌只配置到 ESP32。管理员可用 `node admin.mjs credentials box-01` 查看凭证 ID，再用 `node admin.mjs revoke <凭证ID>` 撤销单个访问凭证，旧客户端的 `/v1/devices/bind` 仍可使用。新版激活走 `POST /v1/activate`，提交安装码、角色和此安装的随机标识，返回设备 ID 与访问令牌。
 ### HTTPS 部署
 
 有可信证书和私钥时，直接用 Node 提供 HTTPS。证书需覆盖 App 填写的主机名，且手机与平板信任其签发机构。
@@ -28,7 +30,7 @@ $env:PILLBOX_TLS_KEY = 'D:/certs/privkey.pem'
 node server.mjs
 ```
 
-两端填入实际地址，例如 `https://pillbox.example.com:8787`。域名和文件路径请换成你的配置。可从测试设备访问 `/healthz` 检查 HTTPS 和网络是否通畅。
+管理员在生成安装链接或构建 App 时使用实际地址，例如 `https://pillbox.example.com:8787`。域名和文件路径请换成你的配置。可从测试设备访问 `/healthz` 检查 HTTPS 和网络是否通畅。
 
 如果已有 Caddy／Nginx 等 HTTPS 反向代理，使用下面的启动方式，并把对应域名代理至 `127.0.0.1:8787`。代理和 Node 进程要在同一台主机。建议启用进程守护、访问频率限制，并保护和备份 SQLite 数据。SQLite 正在运行时使用一致的数据库备份，或停服务后备份。
 
