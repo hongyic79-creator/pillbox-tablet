@@ -24,7 +24,7 @@ public class MainActivity extends Activity {
     private LinearLayout content;
     private TextView feedback;
     private String base="", token="", id="", revision="", applied="", tabletRevision="", timezone="Asia/Shanghai", notice="";
-    private boolean preview, busy, dirty, onlineKnown, online;
+    private boolean busy, dirty, onlineKnown, online;
     private int tab;
     private JSONArray plans=new JSONArray(), events=new JSONArray(), alerts=new JSONArray();
     private boolean eventsLoaded, alertsLoaded;
@@ -44,7 +44,7 @@ public class MainActivity extends Activity {
         top.setPadding(dp(20),dp(12),dp(20),dp(9));
         root.addView(top);
         title(top,"智能药箱子女端",24,0xffffffff);
-        text(top,preview?"演示模式 · 示例数据":id.isEmpty()?"尚未连接家庭药箱":"家庭药箱 · "+id,14,0xffc8e8df);
+        text(top,id.isEmpty()?"尚未连接家庭药箱":"家庭药箱 · "+id,14,0xffc8e8df);
         ScrollView scroll=new ScrollView(this);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout frame=column();
@@ -86,7 +86,6 @@ public class MainActivity extends Activity {
         text(hero,onlineKnown?(online?"设备在线":"设备离线"):"等待设备状态",23,online?GREEN:INK);
         text(hero,id.isEmpty()?"在设备页绑定药箱后查看远程数据。":"计划 "+plans.length()+" 项   ·   "+planState(),15,MUTED);
         button(hero,id.isEmpty()?"前往设备页":"刷新概览",id.isEmpty()?()->select(4):this::refreshOverview);
-        if(id.isEmpty()) button(hero,"打开演示",this::enterPreview);
         LinearLayout latest=card("最近服药记录");
         JSONObject taken=null;
         for(int i=0;i<events.length();i++){
@@ -102,7 +101,6 @@ public class MainActivity extends Activity {
     }
 
     private void refreshOverview(){
-        if(preview){show("当前显示演示数据。");return;}
         String path=devicePath();
         run(api->new JSONObject().put("status",api.get(path+"/status"))
             .put("events",api.get(path+"/events?days=30")).put("alerts",api.get(path+"/alerts")), data->{
@@ -145,7 +143,6 @@ public class MainActivity extends Activity {
 
     private void loadPlans(){
         Runnable load=()->{
-            if(preview){done("当前为演示计划。");return;}
             if(!bound()) return;
             String path=devicePath();
             run(api->api.get(path+"/plans"),data->{applyPlans(data,timezone);done(planState()+"。");});
@@ -215,7 +212,6 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("提交完整用药计划？")
             .setMessage("将覆盖服务器上的当前计划。计划时区为 "+timezone+"。请核对药品、剂量、时间和药格。")
             .setNegativeButton("取消",null).setPositiveButton("确认提交",(d,w)->{
-                if(preview){revision="demo-"+UUID.randomUUID().toString().substring(0,4);dirty=false;done("演示提交完成。示例设备仍在等待回执。");return;}
                 String path=devicePath(), zone=timezone;
                 JSONObject body=obj("baseRevision",revision,"timezone",zone,"plans",plans);
                 run(api->api.post(path+"/plans",body),data->{applyPlans(data,zone); done(planState()+"。");});
@@ -225,7 +221,6 @@ public class MainActivity extends Activity {
     private void records(){
         LinearLayout summary=card("近 30 天");
         button(summary,"读取设备记录",()->{
-            if(preview){show("当前显示演示数据。");return;}
             if(!bound()) return;
             String path=devicePath();
             run(api->api.get(path+"/events?days=30"),data->{events=sorted(data.getJSONArray("items"));eventsLoaded=true;done("记录已更新。");});
@@ -243,7 +238,6 @@ public class MainActivity extends Activity {
         LinearLayout summary=card("关注提醒");
         text(summary,"仅显示服务端已授权给家庭账号的提醒。",15,MUTED);
         button(summary,"刷新提醒",()->{
-            if(preview){show("当前显示演示数据。");return;}
             if(!bound()) return;
             String path=devicePath();
             run(api->api.get(path+"/alerts"),data->{alerts=data.getJSONArray("items");alertsLoaded=true;done("提醒已更新。");});
@@ -259,18 +253,13 @@ public class MainActivity extends Activity {
 
     private void device(){
         LinearLayout account=card("连接团队后端");
-        if(preview){
-            text(account,"演示模式仅使用手机内的示例数据。",16,MUTED);
-            button(account,"退出演示",()->{clear();done("已退出演示。");});
-            return;
-        }
         if(!id.isEmpty()){
             text(account,"绑定设备  "+id,17,INK);
             button(account,"断开当前会话",()->{clear();done("已清除本机连接和数据缓存。");});
             return;
         }
         text(account,"输入家庭账号令牌和设备绑定码。连接与草稿保留在本次会话。",15,MUTED);
-        EditText endpoint=field(account,"后端地址（HTTPS 或本机调试）","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+        EditText endpoint=field(account,"HTTPS 后端地址","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         EditText secret=field(account,"家庭账号令牌","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         EditText code=field(account,"设备绑定码","",InputType.TYPE_CLASS_TEXT);
         button(account,"连接并绑定",()->{
@@ -283,21 +272,11 @@ public class MainActivity extends Activity {
                 base=url;token=key;id=bound;tab=0;done("家庭药箱已绑定。");
             });
         });
-        button(account,"打开演示",this::enterPreview);
-    }
-
-    private void enterPreview(){
-        if(busy) return;
-        clear();preview=true;id="示例药箱";onlineKnown=true;online=true;revision="demo-1";applied="demo-1";
-        plans.put(obj("id","sample-plan","time","08:00","name","示例药品","dose","示例剂量","bay",2,"enabled",true,"autoDispense",false));
-        events.put(obj("id","sample-event","at",Instant.now().toString(),"type","taken","name","示例药品"));
-        alerts.put(obj("id","sample-alert","level","attention","message","演示：有一条需要关注的家庭提醒。"));
-        eventsLoaded=alertsLoaded=true;tab=0;done("正在查看示例数据。");
     }
 
     private void clear(){
         if(busy)return;
-        preview=dirty=onlineKnown=eventsLoaded=alertsLoaded=false;
+        dirty=onlineKnown=eventsLoaded=alertsLoaded=false;
         base=token=id=revision=applied=tabletRevision="";timezone="Asia/Shanghai";
         plans=new JSONArray();events=new JSONArray();alerts=new JSONArray();
     }

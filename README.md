@@ -13,23 +13,18 @@
 5. 团队后端就绪后，填 HTTPS 地址和访问令牌，保存，再输入设备绑定码。ESP32 的初次 Wi-Fi 入网需要固件已支持的配网方式；本工程提供平板 Wi-Fi 设置入口、后端绑定与设备状态查询。Wi-Fi 设置只连接平板。固件团队需要提供实际的 BLE/SoftAP 配网协议、凭证交换方式和已知支持的流程，才能把 ESP32 初配网并入 App。
 
 
-## 本机验证两端通信
+## 两端真实设备联调
 
-这个联调服务只监听电脑回环地址，数据保存在进程内，重启后会清空。请使用虚构的用药计划和记录。它提供两端互通所需的计划、平板回执与人工记录接口，设备状态显示为固件离线，不向 ESP32 下发指令。
+1. 在平板端和子女端配置同一个可信 HTTPS 团队后端，分别使用各自角色的访问令牌和绑定码，绑定同一台药箱。
+2. 子女端打开「计划」，拉取版本后修改并提交。平板端打开「用药计划」→「拉取远程计划」。收到平板回执后，子女端重新拉取可查看状态。药箱是否执行以固件回执为准。
+3. 平板端在「记录与趋势」手动确认实际服药后，点「上传人工服药记录」。子女端在「记录」点「读取设备记录」，查看这笔人工确认。
 
-1. 在仓库根目录运行 `node tools/sync-demo.mjs`。在 Android Studio 分别用 Debug 配置运行两个工程。
-2. 让测试设备访问本机服务。只有一台模拟器时运行 `adb -e reverse tcp:8787 tcp:8787`，然后在该模拟器切换两个 App；若有两个设备，对每台分别执行 `adb -s <设备序列号> reverse tcp:8787 tcp:8787`。如未配置 adb 命令，本机使用 `D:\android\sdk\platform-tools\adb.exe`。
-3. 两端都填 `http://127.0.0.1:8787`。平板端令牌 `demo-tablet-token`、绑定码 `TBL-DEMO`，子女端令牌 `demo-family-token`、绑定码 `FAM-DEMO`。两端均应绑定到 `demo-box`。
-4. 子女端打开「计划」，拉取版本后新增并提交。平板端打开「用药计划」→「拉取远程计划」，保存计划后会发送平板回执。子女端再拉取即可看到「平板已接收 · 等待药箱固件回执」。
-5. 平板端打开「记录与趋势」，手动确认一项服药，再点「上传人工服药记录」。子女端打开「记录」→「读取设备记录」，应看到「平板人工确认」。
-
-### 真正部署时的接口补充
-
-正式构建仍使用 HTTPS。支持平板回执的团队后端在计划 GET/POST 结果中提供 `tabletSync: true`、`tabletRevision` 与 `timezone`。旧接口仍可用来拉取和提交计划。 `appliedRevision` 专用于药箱固件回执。
+### 计划接收与人工记录接口
+支持平板回执的团队后端在计划 GET/POST 结果中提供 `tabletSync: true`、`tabletRevision` 与 `timezone`。旧接口仍可用来拉取和提交计划。 `appliedRevision` 专用于药箱固件回执。
 
 - `POST /v1/devices/{id}/plans/tablet-receipt` 接收平板的 `{"revision":"…"}`，返回 `{"tabletRevision":"…"}`。需要平板角色权限。服务端只接受当前版本，冲突时返回 409。收到回执后在计划响应返回相同版本。
 - `POST /v1/devices/{id}/events/manual` 接收平板的 `{"items":[...]}`，每项含 `id, at, name, planId, type:"taken", source:"manual"`，每批最多 100 条。服务端校验设备与平板角色，以设备和事件 ID 去重，重复提交仍返回已确认数量。响应 `{"accepted":条数}`。子女端通过原 GET /events 接口查看这些记录。
-- 调试版只对 `127.0.0.1` 放开 HTTP。局域网和互联网联调使用可信 HTTPS 后端及各自授权令牌。
+
 ## 当前可用范围
 
 | 功能 | 工程提供 |
@@ -74,7 +69,7 @@ RainMaker 的 `node_id` 由团队后端映射到业务 `deviceId`。旧联调的
 计划对象示例：
 
 ```json
-{"id":"plan-id","time":"08:00","name":"演示药品","dose":"演示说明","bay":2,"enabled":true,"autoDispense":false}
+{"id":"plan-id","time":"08:00","name":"示例药品","dose":"示例剂量","bay":2,"enabled":true,"autoDispense":false}
 ```
 
 每项每天按 `timezone` 的 `time` 执行。剂量说明用于显示，电机动作参数由固件按已校验的药格配置决定。后端应校验账号授权、版本、时区、重复药格与设备能力，并把完整计划下发。固件保存成功后回传业务设备 ID 和已生效版本；后端据此更新 `appliedRevision`。固件应以设备、计划 ID 和计划时刻生成唯一执行 ID，断网或重启后仍能去重；错过的执行不自动补发。机构未确认、卡阻、低电量等需上报真实结果。同一时刻多个药格的动作排队由固件负责。
@@ -83,7 +78,7 @@ RainMaker 的 `node_id` 由团队后端映射到业务 `deviceId`。旧联调的
 
 | 请求 | App 发出 | 后端返回 |
 |---|---|---|
-| GET /v1/devices/{deviceId}/events?days=30 | 近 30 天 | `{"items":[{"id":"evt-1","at":"2026-12-04T00:00:00Z","type":"taken","name":"演示药品","source":"device","planId":"plan-id"}]}` |
+| GET /v1/devices/{deviceId}/events?days=30 | 近 30 天 | `{"items":[{"id":"evt-1","at":"2026-12-04T00:00:00Z","type":"taken","name":"示例药品","source":"device","planId":"plan-id"}]}` |
 | GET /v1/devices/{deviceId}/samples?days=30 | 近 30 天 | `{"items":[{"id":"s-1","at":"2026-12-04T00:00:00Z","metric":"spo2","value":97,"unit":"%","source":"oximeter"}]}` |
 | GET /v1/devices/{deviceId}/trends?metric=spo2&days=7&baselineDays=28 | 指标与时间窗口 | `{"currentMean":97,"baselineMean":96.5,"points":[{"at":"2026-12-04T00:00:00Z","value":97}]}`；缺失均值为 null，点按时间升序 |
 

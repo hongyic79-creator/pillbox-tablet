@@ -2,11 +2,11 @@
 
 手机端用于远程查看家人的药箱状态、服药记录和家庭关注提醒，以及维护日常用药计划。应用 ID 为 `com.pillbox.family`，可与平板端同时安装。
 
-## 打开与演示
+## 打开与连接
 
-用 Android Studio 打开 `E:/PillboxTablet/PillboxFamily`（从 GitHub 克隆后打开仓库下的 `PillboxFamily`），使用 Gradle JDK 17 或 21、Android SDK 35。最低系统版本为 Android 8.0。运行后在首页点「打开演示」，可在不接服务的情况下体验全部页面，编辑示例计划并查看等待回执的状态。演示数据仅保存在当前会话。
+用 Android Studio 打开 `E:/PillboxTablet/PillboxFamily`（从 GitHub 克隆后打开仓库下的 `PillboxFamily`），使用 Gradle JDK 17 或 21、Android SDK 35。最低系统版本为 Android 8.0。运行后在「设备」页配置真实 HTTPS 服务，再绑定药箱。
 
-要验证真实请求、回执和记录同步，可用[本机联调流程](../README.md#本机验证两端通信)，它与手机内置演示模式独立。
+计划和记录互通见[两端联调流程](../README.md#两端真实设备联调)。
 
 ## 家庭账号对接
 

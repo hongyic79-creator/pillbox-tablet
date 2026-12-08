@@ -45,12 +45,28 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         prefs=getSharedPreferences("tablet",0);
+        removeLegacyDemoBinding();
         plans=load("plans"); takes=load("takes"); samples=load("samples"); moods=load("moods");
         render();
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2);
         }
     }
+    private void removeLegacyDemoBinding() {
+        String endpoint=prefs.getString("base","");
+        if(!"http://127.0.0.1:8787".equals(endpoint.replaceAll("/+$",""))) return;
+        android.content.SharedPreferences.Editor update=prefs.edit().remove("base");
+        if("demo-box".equals(prefs.getString("device",""))){
+            String scope=syncScope();
+            if(prefs.contains(revisionKey())) update.remove("plans").remove("planTimezone");
+            update.remove("device").remove("takes").remove("samples")
+                .remove(revisionKey()).remove("manual-outbox:"+scope);
+        }
+        update.apply();
+        AlertSync.disable(this);
+        ReminderReceiver.schedule(this);
+    }
+
     @Override public void onConfigurationChanged(android.content.res.Configuration configuration) {
         super.onConfigurationChanged(configuration);
         if(tab==4 && question!=null) spoken=value(question);
@@ -545,7 +561,7 @@ public class MainActivity extends Activity {
 
     private void devices() {
         LinearLayout cloud=card(page,"服务与设备绑定");
-        EditText base=field(cloud,"团队后端地址（HTTPS 或本机调试）",prefs.getString("base",""),17);
+        EditText base=field(cloud,"团队后端 HTTPS 地址",prefs.getString("base",""),17);
         EditText key=field(cloud,"后端访问令牌",token,129); key.setSaveEnabled(false);
         button(cloud,"保存服务设置",()->{
             try{String endpoint=value(base);new Api(endpoint,value(key)); if(value(key).isEmpty()) throw new IllegalArgumentException("请输入后端访问令牌。");
