@@ -1,5 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { hash, transaction } from './store.mjs';
+import { OcrError } from './ocr.mjs';
 
 const DAY = 86_400_000;
 const roles = ['tablet', 'family'];
@@ -55,7 +56,7 @@ async function body(request, limit = 256 * 1024) {
   return decoded;
 }
 
-export function createApi(db, { provider } = {}) {
+export function createApi(db, { provider, recognizeOcr } = {}) {
   const credential = db.prepare('SELECT * FROM credentials WHERE token_hash=? AND revoked=0');
   const readDevice = db.prepare('SELECT * FROM devices WHERE id=?');
   const authorize = (request) => {
@@ -224,7 +225,8 @@ export function createApi(db, { provider } = {}) {
       requireValue(data.contentType === 'image/jpeg' && typeof data.imageBase64 === 'string' && data.imageBase64.startsWith('/9j/')
         && data.imageBase64.length <= 5_600_000 && data.imageBase64.length % 4 === 0
         && /^[A-Za-z0-9+/]+={0,2}$/.test(data.imageBase64), 'Expected a base64 JPEG of at most 4 MiB');
-      requireValue(provider, 'OCR upstream is not configured', 503);
+      if (recognizeOcr) return { text: await recognizeOcr(data.imageBase64) };
+      requireValue(provider, 'OCR is not configured', 503);
       return { text: await provider('ocr', { contentType: 'image/jpeg', imageBase64: data.imageBase64 }, 'text') };
     }
     access(user, data.deviceId, ['tablet']);
@@ -306,7 +308,7 @@ export function createApi(db, { provider } = {}) {
       json(response, 200, result);
     } catch (error) {
       if (response.destroyed) return;
-      if (error instanceof Problem) json(response, error.status, { message: error.message });
+      if ((error instanceof Problem || error instanceof OcrError)) json(response, error.status, { message: error.message });
       else {
         console.error('Backend request failed:', error.code ?? error.name);
         json(response, 500, { message: 'Internal server error' });

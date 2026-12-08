@@ -10,6 +10,7 @@ import android.graphics.drawable.GradientDrawable;
 
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
+import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.*;
 import android.provider.MediaStore;
@@ -35,6 +36,7 @@ public class MainActivity extends Activity {
     private SpeechRecognizer recognizer;
     private int tab, busy;
     private boolean wideLayout;
+    private boolean moodPreview;
     private static WeakReference<MainActivity> visibleActivity=new WeakReference<>(null);
     private AlertDialog reminderDialog;
     private MediaPlayer reminderVoice;
@@ -232,7 +234,7 @@ public class MainActivity extends Activity {
         }
         setContentView(root);
     }
-    private void select(int index) { tab=index; notice=""; render(); }
+    private void select(int index) { if(index!=3) moodPreview=false; tab=index; notice=""; render(); }
     private void message(String value) {
         notice=value;
         if (feedback!=null) { feedback.setText(value); feedback.setVisibility(View.VISIBLE); }
@@ -474,8 +476,30 @@ public class MainActivity extends Activity {
         LinearLayout[] columns=sections();
         LocalDate today=LocalDate.now();
         ZoneId zone=ZoneId.systemDefault();
-        MoodTrend trend=MoodTrend.evaluate(moods,today,zone);
-        LinearLayout entry=card(columns[0],"今日心情");
+        MoodTrend trend=MoodTrend.evaluate(moodPreview?sampleMoods(today,zone):moods,today,zone);
+        LinearLayout preview=card(columns[0],moodPreview?"示例数据预览":"周报演示");
+        if(moodPreview) text(preview,"当前展示 35 天的虚构自评。退出后回到真实记录。",16,MUTED);
+        button(preview,moodPreview?"退出示例预览":"查看 35 天示例数据",()->{
+            moodPreview=!moodPreview;
+            notice="";
+            render();
+        });
+        if(!moodPreview) renderMoodEntry(columns[0],today,zone,trend);
+        renderMoodSummary(columns,today,zone,trend);
+    }
+
+    private JSONArray sampleMoods(LocalDate today, ZoneId zone){
+        int[] recent={4,4,3,3,2,2,1};
+        JSONArray samples=new JSONArray();
+        for(int days=34;days>=0;days--){
+            int score=days<7?recent[6-days]:days%8==0?3:days%7==0?5:4;
+            samples.put(obj("at",today.minusDays(days).atTime(12,0).atZone(zone).toInstant().toString(),"score",score));
+        }
+        return samples;
+    }
+
+    private void renderMoodEntry(LinearLayout column, LocalDate today, ZoneId zone, MoodTrend trend){
+        LinearLayout entry=card(column,"今日心情");
         text(entry,"回想今天整体感受，选一个分数。当天可以修改，周报只计一次。",16,MUTED);
         String[] labels={"很不好","不太好","一般","还不错","很好"};
         for(int i=0;i<labels.length;i++){
@@ -492,15 +516,18 @@ public class MainActivity extends Activity {
             if(day!=null) archived.add(day+"  "+old.optString("mood"));
         }
         if(!archived.isEmpty()) {
-            LinearLayout past=card(columns[0],"早期文字记录");
+            LinearLayout past=card(column,"早期文字记录");
             for(String line:archived) text(past,line,15,MUTED);
         }
-        LinearLayout notices=card(columns[0],"关注提醒");
+    }
+
+    private void renderMoodSummary(LinearLayout[] columns,LocalDate today,ZoneId zone,MoodTrend trend){
+        LinearLayout notices=card(columns[0],moodPreview?"示例分级结果":"关注提醒");
         int color=trend.level==MoodTrend.Level.CONTACT?0xff964a33:trend.level==MoodTrend.Level.WATCH?0xff875800:GREEN;
         text(notices,trend.level.title,20,color).setTypeface(null,Typeface.BOLD);
         text(notices,trend.reason,16,MUTED);
-        if(trend.level==MoodTrend.Level.CONTACT) text(notices,"如果你愿意，可以向信任的人说说最近的感受。",16,INK);
-        button(notices,"检查服务端提醒",()->pullAlerts(true));
+        if(!moodPreview && trend.level==MoodTrend.Level.CONTACT) text(notices,"如果你愿意，可以向信任的人说说最近的感受。",16,INK);
+        if(!moodPreview) button(notices,"检查服务端提醒",()->pullAlerts(true));
         LinearLayout week=card(columns[1],"近 7 天心情周报");
         text(week,"已记录 "+trend.recentDays+"/7 天   ·   基线 "+trend.baselineDays+"/28 天",17,INK);
         text(week,"近 7 天中位数 "+trend.display(trend.recentMedian)+"   ·   个人基线 "+trend.display(trend.baselineMedian),16,MUTED);
@@ -511,6 +538,10 @@ public class MainActivity extends Activity {
             ProgressBar bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
             bar.setMax(5);bar.setProgress(score);
             week.addView(bar,new LinearLayout.LayoutParams(-1,dp(8)));
+        }
+        if(moodPreview){
+            text(week,"示例周报仅供演示，无需联网。",15,MUTED);
+            return;
         }
         text(week,"根据主动自评总结变化，供个人回顾。",15,MUTED);
         button(week,"生成服务端周报",()->{
@@ -640,14 +671,41 @@ public class MainActivity extends Activity {
                         options.inJustDecodeBounds=false; options.inSampleSize=scale;
                         Bitmap bitmap=BitmapFactory.decodeFile(photo.getPath(),options);
                         if(bitmap==null) throw new java.io.IOException("照片无法读取");
+                        bitmap=rotateOcrPhoto(photo,bitmap);
                         java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
                         bitmap.compress(Bitmap.CompressFormat.JPEG,82,bytes);bitmap.recycle();
                         return api.post("/v1/ocr",obj("contentType","image/jpeg","imageBase64",android.util.Base64.encodeToString(bytes.toByteArray(),android.util.Base64.NO_WRAP)));
                     }finally{photo.delete();}
-                },response->{ocr=response.getString("text");render();});
+                },response->{
+                    ocr=response.getString("text");
+                    notice=ocr.isEmpty()?"没有识别到文字，请重新拍摄。":"文字识别完成。";
+                    render();
+                });
             }).show();
     }
 
+    private Bitmap rotateOcrPhoto(File photo, Bitmap bitmap) {
+        Matrix transform=new Matrix();
+        int orientation;
+        try{
+            orientation=new ExifInterface(photo.getPath()).getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL);
+        }catch(java.io.IOException invalid){
+            return bitmap;
+        }
+        switch(orientation){
+            case ExifInterface.ORIENTATION_FLIP_HORIZONTAL: transform.setScale(-1,1); break;
+            case ExifInterface.ORIENTATION_ROTATE_180: transform.setRotate(180); break;
+            case ExifInterface.ORIENTATION_FLIP_VERTICAL: transform.setScale(1,-1); break;
+            case ExifInterface.ORIENTATION_TRANSPOSE: transform.setRotate(90);transform.postScale(-1,1);break;
+            case ExifInterface.ORIENTATION_ROTATE_90: transform.setRotate(90); break;
+            case ExifInterface.ORIENTATION_TRANSVERSE: transform.setRotate(-90);transform.postScale(-1,1);break;
+            case ExifInterface.ORIENTATION_ROTATE_270: transform.setRotate(-90); break;
+            default: return bitmap;
+        }
+        Bitmap rotated=Bitmap.createBitmap(bitmap,0,0,bitmap.getWidth(),bitmap.getHeight(),transform,true);
+        if(rotated!=bitmap) bitmap.recycle();
+        return rotated;
+    }
     private void useConnection(Connection connection) {
         String prior=prefs.getString("device","");
         boolean changed=!prior.isEmpty() && (!prior.equals(connection.device)

@@ -1,6 +1,6 @@
 # 智能药箱后端
 
-这个服务供平板端、子女端和 ESP32 共用。SQLite 持久化设备、计划、回执、记录、采样和关注提醒；应用使用各自的设备角色令牌。默认数据文件为 `Backend/data/pillbox.sqlite`，可通过 `PILLBOX_DB` 指定其他路径。需要 Node.js 24 及以上，无需安装 npm 依赖。
+这个服务供平板端、子女端和 ESP32 共用。SQLite 持久化设备、计划、回执、记录、采样和关注提醒；应用使用各自的设备角色令牌。默认数据文件为 `Backend/data/pillbox.sqlite`，可通过 `PILLBOX_DB` 指定其他路径。需要 Node.js 24 及以上。首次启用本机 OCR，在 Backend 目录执行 `npm ci --ignore-scripts` 安装锁定版本的识别组件；安装后 OCR 可在无外网环境运行。
 
 ## 启动与连接
 
@@ -66,6 +66,7 @@ node server.mjs
 node admin.mjs alert box-01 attention '请查看近期服药记录'
 ```
 
-心情周报默认直接根据真实自评分生成统计摘要。启用 AI 和 OCR 时，通过 `PILLBOX_PROVIDER_URL` 与 `PILLBOX_PROVIDER_TOKEN` 指向你自己的可信 HTTPS 服务。接口接受 POST JSON，分别为 `/chat`（输入 `text`，返回 `reply`）、`/ocr`（输入 JPEG 类型与 Base64，返回 `text`）、`/mood/weekly`（输入日期分数与趋势中位数，返回 `summary`）。转发内容不含设备令牌与设备 ID。聊天和 OCR 未配置提供方时返回 503。AI 结果作为文字显示，分级与出药接口不接受模型输出。
+平板通过 `POST /v1/ocr` 将确认后的 JPEG 发送到本服务，由本机 Tesseract.js 识别简体中文和英文。照片在内存处理，服务不会存照片，也不会发送到第三方。待识别图像限制为 4 MiB，并按图像尺寸和请求数限流。缺少本地识别依赖时返回 503。
 
+心情周报默认根据用户自评生成统计摘要。若接 AI，可设置 `PILLBOX_PROVIDER_URL` 与 `PILLBOX_PROVIDER_TOKEN` 指向可信 HTTPS 服务。模型服务接受 `POST /chat`（输入 `text`，返回 `reply`）和 `POST /mood/weekly`（输入日期分数与趋势中位数，返回 `summary`）。未配置模型时聊天返回 503。AI 结果作为文字显示，分级与出药接口不接受模型输出。
 本地验证命令为 `node --test`，覆盖令牌隔离、配对、计划版本、固件和平板回执、记录去重、数据持久化和提醒。

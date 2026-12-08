@@ -3,6 +3,7 @@ import https from 'node:https';
 import { readFileSync } from 'node:fs';
 import { createApi, configureProvider } from './api.mjs';
 import { openStore } from './store.mjs';
+import { createLocalOcr } from './ocr.mjs';
 
 const env = process.env;
 const host = env.PILLBOX_HOST ?? '127.0.0.1';
@@ -15,7 +16,7 @@ if (!directTls && (env.PILLBOX_REVERSE_PROXY !== '1' || !['127.0.0.1', '::1'].in
 }
 const provider = configureProvider(env.PILLBOX_PROVIDER_URL, env.PILLBOX_PROVIDER_TOKEN);
 const store = openStore();
-const api = createApi(store, { provider });
+const api = createApi(store, { provider, recognizeOcr: createLocalOcr() });
 const options = { requestTimeout: 25_000, headersTimeout: 10_000, maxHeaderSize: 8192 };
 const server = directTls
   ? https.createServer({ ...options, minVersion: 'TLSv1.2',

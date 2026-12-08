@@ -4,3 +4,4 @@ data/
 *.key
 *.sqlite
 *.sqlite-*
+node_modules/
