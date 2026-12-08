@@ -25,7 +25,7 @@ public class MainActivity extends Activity {
     private LinearLayout content;
     private TextView feedback;
     private String base="", token="", id="", revision="", applied="", tabletRevision="", timezone="Asia/Shanghai", notice="";
-    private boolean busy, dirty, onlineKnown, online;
+    private boolean busy, dirty, onlineKnown, online, autoDispenseAllowed=true;
     private int tab;
     private JSONArray plans=new JSONArray(), events=new JSONArray(), alerts=new JSONArray();
     private boolean eventsLoaded, alertsLoaded;
@@ -134,9 +134,9 @@ public class MainActivity extends Activity {
         text(banner,planState(),18,GREEN);
         if(!revision.isEmpty()) text(banner,"服务器版本 "+revision+"  ·  设备版本 "+
             (applied.isEmpty()?"未回执":applied)+"  ·  "+timezone,14,MUTED);
+        button(banner,"新增计划",this::addPlan);
         button(banner,"拉取计划与设备回执",this::loadPlans);
         if(revision.isEmpty()) return;
-        button(banner,"新增计划",()->editPlan(-1));
         if(dirty) button(banner,"提交计划",this::confirmPlans);
         for(int i=0;i<plans.length();i++){
             int index=i;
@@ -152,17 +152,31 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void loadPlans(){
-        Runnable load=()->{
-            if(!bound()) return;
-            String path=devicePath();
-            run(api->api.get(path+"/plans"),data->{applyPlans(data,timezone);done(planState()+"。");});
-        };
-        if(dirty) new AlertDialog.Builder(this).setTitle("拉取计划会覆盖当前草稿")
-            .setNegativeButton("取消",null).setPositiveButton("继续",(d,w)->load.run()).show();
-        else load.run();
+    private void addPlan(){
+        if(id.isEmpty()){
+            select(4);
+            show("连接药箱后即可新增用药计划。");
+            return;
+        }
+        if(!revision.isEmpty()){editPlan(-1);return;}
+        fetchPlans(()->editPlan(-1));
     }
 
+    private void loadPlans(){
+        if(dirty) new AlertDialog.Builder(this).setTitle("拉取计划会覆盖当前草稿")
+            .setNegativeButton("取消",null).setPositiveButton("继续",(d,w)->fetchPlans(null)).show();
+        else fetchPlans(null);
+    }
+
+    private void fetchPlans(Runnable afterLoad){
+        if(!bound()) return;
+        String path=devicePath();
+        run(api->api.get(path+"/plans"),data->{
+            applyPlans(data,timezone);
+            done(planState()+"。");
+            if(afterLoad!=null) afterLoad.run();
+        });
+    }
     private void applyPlans(JSONObject data,String fallbackZone) throws JSONException {
         JSONArray received=data.getJSONArray("plans");
         String version=data.getString("revision");
@@ -179,6 +193,7 @@ public class MainActivity extends Activity {
         }
         plans=received; revision=version; applied=data.optString("appliedRevision","");
         tabletRevision=data.optString("tabletRevision","");
+        autoDispenseAllowed=data.optBoolean("autoDispenseAllowed",true);
         timezone=zone; dirty=false;
     }
 
@@ -190,7 +205,11 @@ public class MainActivity extends Activity {
         EditText dose=field(form,"剂量说明",p.optString("dose"),InputType.TYPE_CLASS_TEXT);
         EditText bay=field(form,"药格编号 1–7",p.optString("bay","1"),InputType.TYPE_CLASS_NUMBER);
         CheckBox enabled=new CheckBox(this);enabled.setText("启用计划");enabled.setChecked(p.optBoolean("enabled",true));form.addView(enabled);
-        CheckBox auto=new CheckBox(this);auto.setText("允许药箱按计划自动出药");auto.setChecked(p.optBoolean("autoDispense"));form.addView(auto);
+        CheckBox auto=new CheckBox(this);
+        auto.setText(autoDispenseAllowed?"允许药箱按计划自动出药":"当前仅支持定时提醒");
+        auto.setChecked(autoDispenseAllowed && p.optBoolean("autoDispense"));
+        auto.setEnabled(autoDispenseAllowed);
+        form.addView(auto);
         ScrollView scroll=new ScrollView(this);scroll.addView(form);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(index<0?"新增计划":"编辑计划").setView(scroll)
             .setNegativeButton("取消",null).setPositiveButton("保存草稿",null).create();
@@ -288,11 +307,15 @@ public class MainActivity extends Activity {
     private void clear(){
         if(busy)return;
         Connection.clear(this);
-        dirty=onlineKnown=eventsLoaded=alertsLoaded=false;
+        dirty=onlineKnown=eventsLoaded=alertsLoaded=false; autoDispenseAllowed=true;
         base=token=id=revision=applied=tabletRevision="";timezone="Asia/Shanghai";
         plans=new JSONArray();events=new JSONArray();alerts=new JSONArray();
     }
-    private void select(int index){if(busy){show("请等待当前请求。");return;}tab=index;notice="";render();}
+    private void select(int index){
+        if(busy){show("请等待当前请求。");return;}
+        tab=index;notice="";render();
+        if(index==1 && !id.isEmpty() && revision.isEmpty()) fetchPlans(null);
+    }
     private boolean bound(){if(!id.isEmpty())return true;show("请在设备页绑定药箱。");return false;}
     private String devicePath(){return "/v1/devices/"+Uri.encode(id);}
     private interface Request {JSONObject send(Api api)throws Exception;}

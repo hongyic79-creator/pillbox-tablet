@@ -70,7 +70,8 @@ export function createApi(db, { provider } = {}) {
   };
   const reportPlans = (device) => ({
     revision: device.revision, tabletRevision: device.tablet_revision, appliedRevision: device.applied_revision,
-    timezone: device.timezone, tabletSync: true, plans: JSON.parse(device.plans),
+    timezone: device.timezone, tabletSync: true, autoDispenseAllowed: Boolean(device.auto_dispense),
+    plans: JSON.parse(device.plans),
   });
   async function activate(request) {
     const { code, installation, role } = await body(request, 4096);

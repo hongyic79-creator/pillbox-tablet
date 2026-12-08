@@ -69,7 +69,10 @@ test('device-scoped authentication and persistent synchronization', async () => 
     assert.equal((await send(base + '/status', family)).online, false);
     const time = '07:00';
     const plan = { id: 'plan-1', time, name: 'Test plan', dose: 'Test only', bay: 1, enabled: true, autoDispense: false };
-    const update = { baseRevision: 'initial', timezone: 'Asia/Shanghai', plans: [plan] };
+    const loaded = await send(base + '/plans', family);
+    assert.equal(loaded.autoDispenseAllowed, false);
+    assert.deepEqual(loaded.plans, []);
+    const update = { baseRevision: loaded.revision, timezone: 'Asia/Shanghai', plans: [plan] };
     await send(base + '/plans', family, { ...update, plans: [{ ...plan, autoDispense: true }] }, 422);
     const submitted = await send(base + '/plans', family, update);
     await send(base + '/plans', family, update, 409);
