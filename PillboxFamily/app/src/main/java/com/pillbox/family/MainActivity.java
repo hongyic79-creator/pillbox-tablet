@@ -23,7 +23,7 @@ public class MainActivity extends Activity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private LinearLayout content;
     private TextView feedback;
-    private String base="", token="", id="", revision="", applied="", timezone="Asia/Shanghai", notice="";
+    private String base="", token="", id="", revision="", applied="", tabletRevision="", timezone="Asia/Shanghai", notice="";
     private boolean preview, busy, dirty, onlineKnown, online;
     private int tab;
     private JSONArray plans=new JSONArray(), events=new JSONArray(), alerts=new JSONArray();
@@ -116,7 +116,8 @@ public class MainActivity extends Activity {
     private String planState(){
         if(dirty) return "有未提交更改";
         if(revision.isEmpty()) return "尚未读取";
-        return revision.equals(applied)?"设备已回执":"等待设备回执";
+        if(revision.equals(applied)) return "药箱固件已回执";
+        return revision.equals(tabletRevision)?"平板已接收 · 等待药箱固件回执":"等待平板或药箱回执";
     }
 
     private void planning(){
@@ -169,6 +170,7 @@ public class MainActivity extends Activity {
             plan.getBoolean("enabled");plan.getBoolean("autoDispense");
         }
         plans=received; revision=version; applied=data.optString("appliedRevision","");
+        tabletRevision=data.optString("tabletRevision","");
         timezone=zone; dirty=false;
     }
 
@@ -232,7 +234,8 @@ public class MainActivity extends Activity {
         for(int i=0;i<events.length();i++){
             JSONObject row=events.optJSONObject(i);
             LinearLayout item=card(eventTitle(row.optString("type")));
-            text(item,time(row.optString("at"))+" · "+row.optString("name","用药"),16,INK);
+            text(item,time(row.optString("at"))+" · "+row.optString("name","用药")
+                +("manual".equals(row.optString("source"))?" · 平板人工确认":""),16,INK);
         }
     }
 
@@ -267,7 +270,7 @@ public class MainActivity extends Activity {
             return;
         }
         text(account,"输入家庭账号令牌和设备绑定码。连接与草稿保留在本次会话。",15,MUTED);
-        EditText endpoint=field(account,"HTTPS 后端地址","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+        EditText endpoint=field(account,"后端地址（HTTPS 或本机调试）","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         EditText secret=field(account,"家庭账号令牌","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         EditText code=field(account,"设备绑定码","",InputType.TYPE_CLASS_TEXT);
         button(account,"连接并绑定",()->{
@@ -295,7 +298,7 @@ public class MainActivity extends Activity {
     private void clear(){
         if(busy)return;
         preview=dirty=onlineKnown=eventsLoaded=alertsLoaded=false;
-        base=token=id=revision=applied="";timezone="Asia/Shanghai";
+        base=token=id=revision=applied=tabletRevision="";timezone="Asia/Shanghai";
         plans=new JSONArray();events=new JSONArray();alerts=new JSONArray();
     }
     private void select(int index){if(busy){show("请等待当前请求。");return;}tab=index;notice="";render();}

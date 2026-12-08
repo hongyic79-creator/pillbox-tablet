@@ -173,7 +173,7 @@ public class MainActivity extends Activity {
             .setNegativeButton("取消",null).setPositiveButton("同步",(d,w)->{
                 String revision=prefs.getString(revisionKey(),"");
                 if (revision.isEmpty()) { message("请先拉取此设备的远程计划。"); return; }
-                JSONObject body=obj("baseRevision",revision,"timezone",ZoneId.systemDefault().getId(),"plans",plans);
+                JSONObject body=obj("baseRevision",revision,"timezone",prefs.getString("planTimezone",ZoneId.systemDefault().getId()),"plans",plans);
                 run(api->api.post(devicePath()+"/plans",body),this::applyPlans);
             }).show());
     }
@@ -214,7 +214,8 @@ public class MainActivity extends Activity {
         dialog.show();
     }
     private void savePlans() { save("plans",plans); ReminderReceiver.schedule(this); }
-    private String revisionKey(){ return "revision:"+prefs.getString("device",""); }
+    private String syncScope(){return prefs.getString("base","")+"|"+prefs.getString("device","");}
+    private String revisionKey(){ return "revision:"+syncScope(); }
     private void applyPlans(JSONObject payload) throws Exception {
         JSONArray received=payload.getJSONArray("plans");
         String revision=payload.getString("revision");
@@ -224,24 +225,66 @@ public class MainActivity extends Activity {
             if(p.getInt("bay")<1 || p.getInt("bay")>7 || p.getString("id").isEmpty()) throw new JSONException("计划药格或编号不正确");
             p.getString("name"); p.getString("dose"); p.getBoolean("enabled"); p.getBoolean("autoDispense");
         }
-        plans=received; prefs.edit().putString(revisionKey(),revision).apply(); savePlans();
-        notice=revision.equals(payload.optString("appliedRevision")) ? "设备已回执当前计划版本。" : "已取得远程计划，等待设备回执。";
+        String zone=payload.optString("timezone",prefs.getString("planTimezone",ZoneId.systemDefault().getId()));
+        ZoneId.of(zone);
+        if(revision.trim().isEmpty()) throw new JSONException("服务器未提供计划版本");
+        if(!prefs.edit().putString(revisionKey(),revision).putString("planTimezone",zone)
+                .putString("plans",received.toString()).commit()) throw new java.io.IOException("平板计划未保存");
+        plans=received;
+        ReminderReceiver.schedule(this);
+        boolean firmwareApplied=revision.equals(payload.optString("appliedRevision"));
+        notice=firmwareApplied?"药箱固件已回执当前计划。":"计划已保存到平板，等待药箱固件回执。";
         render();
+        if(payload.optBoolean("tabletSync") && !revision.equals(payload.optString("tabletRevision"))){
+            String path=devicePath();
+            run(api->api.post(path+"/plans/tablet-receipt",obj("revision",revision)), response->{
+                if(!revision.equals(response.optString("tabletRevision"))) throw new JSONException("服务端未确认该平板版本");
+                message("平板接收回执已送达。"+(firmwareApplied?"药箱固件已回执。":"等待药箱固件回执。"));
+            });
+        }
     }
 
+    private void uploadManualRecords() {
+        String path=devicePath();
+        String queueKey="manual-outbox:"+syncScope();
+        JSONArray pending=load(queueKey);
+        if(pending.length()==0){message("没有待上传的人工服药记录。");return;}
+        JSONArray batch=new JSONArray();
+        for(int i=0;i<Math.min(100,pending.length());i++)batch.put(pending.optJSONObject(i));
+        run(api->api.post(path+"/events/manual",obj("items",batch)), result->{
+            if(result.getInt("accepted")!=batch.length()) throw new JSONException("服务端未确认完整批次");
+            Set<String> acknowledged=new HashSet<>();
+            for(int i=0;i<batch.length();i++) acknowledged.add(batch.getJSONObject(i).getString("id"));
+            JSONArray remaining=new JSONArray(), current=load(queueKey);
+            for(int i=0;i<current.length();i++){
+                JSONObject row=current.getJSONObject(i);
+                if(!acknowledged.contains(row.getString("id")))remaining.put(row);
+            }
+            save(queueKey,remaining);
+            message("已上传 "+batch.length()+" 条人工确认，剩余 "+remaining.length()+" 条。");
+        });
+    }
     private void history() {
         LinearLayout records=card(page,"服药记录");
         button(records,"同步设备记录",()->run(api->api.get(devicePath()+"/events?days=30"),data->{
             takes=merge(takes,data.getJSONArray("items")); save("takes",takes); render();
         }));
+        if(!prefs.getString("device","").isEmpty()) button(records,"上传人工服药记录",this::uploadManualRecords);
         button(records,"手动确认一项服药",()->{
             if(plans.length()==0){message("请先添加用药计划。");return;}
             String[] choices=new String[plans.length()];
             for(int i=0;i<choices.length;i++) choices[i]=planText(plans.optJSONObject(i));
             new AlertDialog.Builder(this).setTitle("选择已服用的计划").setItems(choices,(d,i)->{
                 JSONObject p=plans.optJSONObject(i);
-                takes.put(obj("id",UUID.randomUUID().toString(),"at",Instant.now().toString(),"name",p.optString("name"),
-                    "type","taken","source","manual","planId",p.optString("id")));
+                JSONObject entry=obj("id",UUID.randomUUID().toString(),"at",Instant.now().toString(),"name",p.optString("name"),
+                    "type","taken","source","manual","planId",p.optString("id"));
+                takes.put(entry);
+                if(!prefs.getString("device","").isEmpty()){
+                    String queueKey="manual-outbox:"+syncScope();
+                    JSONArray pending=load(queueKey);
+                    pending.put(entry);
+                    save(queueKey,pending);
+                }
                 save("takes",takes); render();
             }).show();
         });
@@ -502,7 +545,7 @@ public class MainActivity extends Activity {
 
     private void devices() {
         LinearLayout cloud=card(page,"服务与设备绑定");
-        EditText base=field(cloud,"团队后端 HTTPS 地址",prefs.getString("base",""),17);
+        EditText base=field(cloud,"团队后端地址（HTTPS 或本机调试）",prefs.getString("base",""),17);
         EditText key=field(cloud,"后端访问令牌",token,129); key.setSaveEnabled(false);
         button(cloud,"保存服务设置",()->{
             try{String endpoint=value(base);new Api(endpoint,value(key)); if(value(key).isEmpty()) throw new IllegalArgumentException("请输入后端访问令牌。");
@@ -623,6 +666,6 @@ public class MainActivity extends Activity {
         Button b=new Button(this);b.setText(value);b.setAllCaps(false);b.setTextColor(GREEN);b.setTextSize(16);
         b.setBackground(shape(0xffe4f0e8,12));b.setMinHeight(dp(48));
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);parent.addView(b,lp);
-        b.setOnClickListener(v->action.run());
+        b.setOnClickListener(v->{if(busy>0)message("请等待当前请求完成。");else action.run();});
     }
 }

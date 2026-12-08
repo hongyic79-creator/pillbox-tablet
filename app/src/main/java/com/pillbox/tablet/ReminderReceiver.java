@@ -16,7 +16,8 @@ public class ReminderReceiver extends BroadcastReceiver {
         alarm.cancel(pending);
         try {
             JSONArray plans = new JSONArray(raw);
-            ZonedDateTime now = ZonedDateTime.now();
+            ZonedDateTime now = ZonedDateTime.now(ZoneId.of(context.getSharedPreferences("tablet", 0)
+                .getString("planTimezone", ZoneId.systemDefault().getId())));
             ZonedDateTime next = null;
             for (int i = 0; i < plans.length(); i++) {
                 JSONObject plan = plans.getJSONObject(i);

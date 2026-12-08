@@ -11,7 +11,9 @@ final class Api {
     Api(String base, String token) {
         if (base.isEmpty()) throw new IllegalArgumentException("请先在设备页设置后端地址。");
         URI uri = URI.create(base);
-        if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
+        boolean localDebug = "http".equals(uri.getScheme()) && "127.0.0.1".equals(uri.getHost())
+                && android.security.NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(uri.getHost());
+        if ((!localDebug && !"https".equals(uri.getScheme())) || uri.getHost() == null || uri.getUserInfo() != null
                 || uri.getFragment() != null || uri.getQuery() != null) {
             throw new IllegalArgumentException("请输入有效的 HTTPS 后端地址。");
         }
