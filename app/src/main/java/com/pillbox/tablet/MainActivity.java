@@ -8,6 +8,8 @@ import android.content.pm.PackageManager;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
 
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.*;
 import android.provider.MediaStore;
@@ -15,6 +17,7 @@ import android.speech.*;
 import android.view.*;
 import android.widget.*;
 import java.io.File;
+import java.lang.ref.WeakReference;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -32,6 +35,9 @@ public class MainActivity extends Activity {
     private SpeechRecognizer recognizer;
     private int tab, busy;
     private boolean wideLayout;
+    private static WeakReference<MainActivity> visibleActivity=new WeakReference<>(null);
+    private AlertDialog reminderDialog;
+    private MediaPlayer reminderVoice;
 
     private String token="", notice="", spoken="", ocr="", answer="";
     private JSONArray plans=new JSONArray(), takes=new JSONArray(), samples=new JSONArray(), moods=new JSONArray();
@@ -80,7 +86,84 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(poll);
         super.onStop();
     }
+    @Override protected void onResume(){
+        super.onResume();
+        visibleActivity=new WeakReference<>(this);
+        showReminderFromNotification();
+    }
+
+    @Override protected void onPause(){
+        if(visibleActivity.get()==this) visibleActivity.clear();
+        stopReminderVoice();
+        super.onPause();
+    }
+
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if(visibleActivity.get()==this) showReminderFromNotification();
+    }
+
+    static boolean showReminderIfVisible(String details){
+        MainActivity activity=visibleActivity.get();
+        if(activity==null || activity.isFinishing()) return false;
+        activity.showMedicationReminder(details,true);
+        return true;
+    }
+
+    private void showReminderFromNotification(){
+        Intent intent=getIntent();
+        String details=intent.getStringExtra(ReminderReceiver.EXTRA_REMINDER);
+        if(details==null || details.isEmpty()) return;
+        intent.removeExtra(ReminderReceiver.EXTRA_REMINDER);
+        showMedicationReminder(details,false);
+    }
+
+    private void showMedicationReminder(String details,boolean speak){
+        stopReminderVoice();
+        if(reminderDialog!=null) reminderDialog.dismiss();
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("用药时间到了")
+            .setMessage(details).setPositiveButton("我知道了",null)
+            .setNeutralButton("再播报一次",null).create();
+        reminderDialog=dialog;
+        dialog.setOnDismissListener(d->{
+            if(reminderDialog!=dialog) return;
+            reminderDialog=null;
+            stopReminderVoice();
+        });
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->playReminderVoice());
+        if(speak) playReminderVoice();
+    }
+
+    private void playReminderVoice(){
+        stopReminderVoice();
+        try{
+            AudioAttributes attributes=new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
+            reminderVoice=MediaPlayer.create(this,R.raw.medication_reminder,attributes,0);
+            if(reminderVoice==null){Toast.makeText(this,"语音暂时无法播放",Toast.LENGTH_SHORT).show();return;}
+            reminderVoice.setOnCompletionListener(player->{if(reminderVoice==player) stopReminderVoice();});
+            reminderVoice.setOnErrorListener((player,what,extra)->{
+                if(reminderVoice==player) stopReminderVoice();
+                Toast.makeText(this,"语音暂时无法播放",Toast.LENGTH_SHORT).show();
+                return true;
+            });
+            reminderVoice.start();
+        }catch(RuntimeException failure){
+            stopReminderVoice();
+            Toast.makeText(this,"语音暂时无法播放",Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void stopReminderVoice(){
+        if(reminderVoice==null) return;
+        reminderVoice.release();
+        reminderVoice=null;
+    }
     @Override protected void onDestroy() {
+        if(reminderDialog!=null) reminderDialog.dismiss();
+        stopReminderVoice();
         worker.shutdownNow();
         if (recognizer!=null) recognizer.destroy();
         super.onDestroy();
