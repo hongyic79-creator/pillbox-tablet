@@ -26,9 +26,9 @@ import java.util.concurrent.*;
 import org.json.*;
 
 public class MainActivity extends Activity {
-    private static final int INK=0xff172f29, GREEN=0xff196655, MUTED=0xff526a60, PAPER=0xffeff4ee;
+
     private static final int OCR_CAMERA=5, OCR_GALLERY=6;
-    private static final String[] PAGES={"今日", "用药计划", "记录与趋势", "心理周报", "语音与识图", "设备"};
+
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private android.content.SharedPreferences prefs;
@@ -42,6 +42,12 @@ public class MainActivity extends Activity {
     private static WeakReference<MainActivity> visibleActivity=new WeakReference<>(null);
     private AlertDialog reminderDialog;
     private MediaPlayer reminderVoice;
+    private LinearLayout reminderTimingControls;
+    private long visibleReminderDue;
+    private final Runnable visibleReminder = () -> {
+        ReminderReceiver.deliver(this, visibleReminderDue);
+        ReminderReceiver.schedule(this);
+    };
 
     private String token="", notice="", spoken="", ocr="", answer="";
     private JSONArray plans=new JSONArray(), takes=new JSONArray(), samples=new JSONArray(), moods=new JSONArray();
@@ -85,19 +91,42 @@ public class MainActivity extends Activity {
         if(tab==4 && question!=null) spoken=value(question);
         render();
     }
-    @Override protected void onStart() { super.onStart(); ui.postDelayed(poll, 60000); }
+
+    private TextView offline;
+    private android.net.ConnectivityManager network;
+    private final android.net.ConnectivityManager.NetworkCallback connectionObserver=new android.net.ConnectivityManager.NetworkCallback(){
+        @Override public void onAvailable(android.net.Network n){ui.post(MainActivity.this::refreshNetwork);}
+        @Override public void onLost(android.net.Network n){ui.post(MainActivity.this::refreshNetwork);}
+    };
+    private void refreshNetwork(){
+        if(offline!=null && network!=null)
+            offline.setVisibility(network.getActiveNetwork()==null && tab!=IDLE ? View.VISIBLE:View.GONE);
+    }
+    @Override protected void onStart() {
+        super.onStart();
+        network=getSystemService(android.net.ConnectivityManager.class);
+        if(network!=null) network.registerDefaultNetworkCallback(connectionObserver);
+        refreshNetwork();
+        ui.postDelayed(poll,60000);
+    }
     @Override protected void onStop() {
         ui.removeCallbacks(poll);
+        if(network!=null) network.unregisterNetworkCallback(connectionObserver);
+        network=null;
         super.onStop();
     }
     @Override protected void onResume(){
         super.onResume();
         visibleActivity=new WeakReference<>(this);
+        if(rainPage() && displayedRain!=rain.snapshot)render();
         showReminderFromNotification();
+        ReminderReceiver.resume(this);
+        updateReminderTimingControls();
     }
 
     @Override protected void onPause(){
         if(visibleActivity.get()==this) visibleActivity.clear();
+        ui.removeCallbacks(visibleReminder);
         stopReminderVoice();
         super.onPause();
     }
@@ -115,6 +144,19 @@ public class MainActivity extends Activity {
         return true;
     }
 
+    static void scheduleVisibleReminder(long due){
+        MainActivity activity=visibleActivity.get();
+        if(activity==null || activity.isFinishing()) return;
+        activity.ui.removeCallbacks(activity.visibleReminder);
+        activity.visibleReminderDue=due;
+        if(due>0) activity.ui.postDelayed(activity.visibleReminder,Math.max(0,due-System.currentTimeMillis()));
+    }
+
+    private void updateReminderTimingControls(){
+        if(reminderTimingControls!=null) reminderTimingControls.setVisibility(
+            ReminderReceiver.canSchedulePrecisely(this)?View.GONE:View.VISIBLE);
+    }
+
     private void showReminderFromNotification(){
         Intent intent=getIntent();
         String details=intent.getStringExtra(ReminderReceiver.EXTRA_REMINDER);
@@ -126,20 +168,53 @@ public class MainActivity extends Activity {
     private void showMedicationReminder(String details,boolean speak){
         stopReminderVoice();
         if(reminderDialog!=null) reminderDialog.dismiss();
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("用药时间到了")
-            .setMessage(details).setPositiveButton("我知道了",null)
-            .setNeutralButton("再播报一次",null).create();
+        LinearLayout panel=layout(LinearLayout.VERTICAL);
+        panel.setGravity(Gravity.CENTER);panel.setBackgroundColor(PAPER);
+        panel.setPadding(dp(22),dp(34),dp(22),dp(34));
+        String name=prefs.getString("nickname","");
+        TextView heading=label((name.isEmpty()?"":name+"，")+"吃药时间到了！",wideLayout?32:25,INK);
+        panel.addView(heading);gap(panel,18);
+        panel.addView(art(R.drawable.avatar),new LinearLayout.LayoutParams(dp(112),dp(112)));
+        gap(panel,22);panel.addView(label(details,22,INK));gap(panel,22);
+        panel.addView(pill("再播报一次",Color.TRANSPARENT,INK,18,this::playReminderVoice));
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.addView(panel);
+        AlertDialog dialog=new AlertDialog.Builder(this).setView(scroll).create();
         reminderDialog=dialog;
+        TextView take=pill("查看取药计划",accent,contrast?Color.WHITE:INK,22,()->{dialog.dismiss();select(PICK);});
+        panel.addView(take,new LinearLayout.LayoutParams(dp(wideLayout?310:230),-2));
+        panel.addView(pill("关闭提醒",Color.TRANSPARENT,MUTED,18,dialog::dismiss));
+        Runnable followUp=()->{
+            if(dialog.isShowing()){
+                heading.setText("还没确认取药哦");
+                take.setText("核对用药计划");
+            }
+        };
         dialog.setOnDismissListener(d->{
+            ui.removeCallbacks(followUp);
             if(reminderDialog!=dialog) return;
             reminderDialog=null;
             stopReminderVoice();
         });
         dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->playReminderVoice());
+        dialog.getWindow().setLayout(-1,-1);
+        ui.postDelayed(followUp,60000);
         if(speak) playReminderVoice();
     }
-
+    private void showAlerts(JSONArray items){
+        LinearLayout panel=layout(LinearLayout.VERTICAL);
+        panel.setPadding(dp(24),dp(28),dp(24),dp(28));
+        panel.setBackgroundColor(PAPER);panel.setGravity(Gravity.CENTER);
+        panel.addView(label("分级提醒",28,INK));gap(panel,20);
+        if(items.length()>0){
+            TextView warn=label("!",58,0xff97073c);warn.setBackground(shape(0xffcb8387,50));
+            panel.addView(warn,new LinearLayout.LayoutParams(dp(96),dp(96)));gap(panel,20);
+        }
+        panel.addView(label(alertsText(items),19,INK));gap(panel,26);
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.addView(panel);
+        AlertDialog d=new AlertDialog.Builder(this).setView(scroll).create();
+        panel.addView(pill("我知道了",accent,contrast?Color.WHITE:INK,19,d::dismiss));
+        d.show();d.getWindow().setLayout(-1,-1);
+    }
     private void playReminderVoice(){
         stopReminderVoice();
         try{
@@ -187,45 +262,92 @@ public class MainActivity extends Activity {
         return value;
     }
 
+    private int INK, GREEN, MUTED, PAPER, accent, actionBlue;
+    private float scale;
+    private boolean contrast;
+    private static final int SETTINGS=6, DISPLAY=7, BOX=8, IDLE=9, PICK=10, MEASURE=11, PRIVACY=12;
+    private static final String[] PAGES={"首页","用药计划","近期服药记录","健康报告","和康康聊一聊","连接家庭网络",
+        "设置","显示设置","药箱信息","待机","您需要取什么药品？","测量与趋势","隐私与拍摄说明"};
+    private void palette(){
+        int mode=prefs.getInt("palette",0);
+        contrast=mode==1;
+        scale=new float[]{1f,1.15f,1.3f}[prefs.getInt("font",0)];
+        INK=contrast?0xff081534:0xff24315b;
+        GREEN=contrast?INK:0xff34567d;
+        MUTED=contrast?INK:0xff536381;
+        PAPER=contrast?Color.WHITE:mode==2?0xfffbefd4:0xfff5f2e9;
+        accent=contrast?INK:0xff6bb7cc;
+        actionBlue=contrast?INK:0xff7898c5;
+    }
+    private LinearLayout row(LinearLayout parent){
+        LinearLayout r=layout(LinearLayout.HORIZONTAL);
+        r.setBaselineAligned(false);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        parent.addView(r,new LinearLayout.LayoutParams(-1,-2));
+        return r;
+    }
+    private LinearLayout.LayoutParams weight(int height,float width,int margin){
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,height,width);
+        lp.setMarginStart(dp(margin));
+        return lp;
+    }
+    private TextView label(String title,int size,int color){
+        TextView t=new TextView(this);
+        t.setText(title);t.setTextSize(size*scale);t.setTextColor(color);
+        t.setTypeface(null,Typeface.BOLD);t.setGravity(Gravity.CENTER);
+        return t;
+    }
+    private void tap(View view,Runnable action){
+        view.setFocusable(true);
+        view.setOnClickListener(v->action.run());
+        android.content.res.ColorStateList ripple=android.content.res.ColorStateList.valueOf(0x2324315b);
+        view.setForeground(new android.graphics.drawable.RippleDrawable(ripple,null,shape(Color.WHITE,20)));
+    }
+    private TextView pill(String title,int bg,int fg,int size,Runnable action){
+        TextView t=label(title,size,fg);
+        t.setPadding(dp(9),dp(10),dp(9),dp(10));
+        t.setMinHeight(dp(54));t.setBackground(shape(bg,18));tap(t,action);
+        return t;
+    }
+    private ImageView art(int id){
+        ImageView image=new ImageView(this);
+        image.setImageResource(id);image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        return image;
+    }
+    private void gap(LinearLayout parent,int height){
+        parent.addView(new Space(this),new LinearLayout.LayoutParams(-1,dp(height)));
+    }
     private void render() {
-        boolean wide=getResources().getConfiguration().screenWidthDp>=760;
-        LinearLayout root=layout(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+        displayedRain=rain.snapshot;
+        palette();
+        int width=getResources().getConfiguration().screenWidthDp;
+        wideLayout=width>=760;
+        LinearLayout root=layout(LinearLayout.VERTICAL);
         root.setBackgroundColor(PAPER);
         root.setOnApplyWindowInsetsListener((v,i)->{
             v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());
             return i.consumeSystemWindowInsets();
         });
-        LinearLayout nav=layout(wide?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
-        nav.setBackgroundColor(0xff163d33);
-        nav.setPadding(dp(12),dp(14),dp(12),dp(12));
-        if (wide) {
-            root.addView(nav,new LinearLayout.LayoutParams(dp(200),-1));
-            text(nav,"智能药箱",26,Color.WHITE);
-            text(nav,"平板端",15,0xffb6d6c6);
-        } else {
-            HorizontalScrollView horizontal=new HorizontalScrollView(this);
-            horizontal.setFillViewport(true);
-            horizontal.addView(nav);
-            root.addView(horizontal);
-        }
-        for (int i=0;i<PAGES.length;i++) {
-            final int index=i;
-            TextView item=text(nav,PAGES[i],16,Color.WHITE);
-            item.setPadding(dp(14),dp(12),dp(14),dp(12));
-            item.setBackground(shape(i==tab?0xff36745f:0xff163d33,12));
-            item.setOnClickListener(v-> select(index));
-            item.setFocusable(true);
-        }
+        offline=pill("网络未连接　·　本地提醒照常运行　　设置 Wi-Fi",0xfff3e6bb,INK,16,()->system(android.provider.Settings.ACTION_WIFI_SETTINGS));
+        offline.setVisibility(View.GONE);
+        root.addView(offline);refreshNetwork();
         ScrollView scroll=new ScrollView(this);
-        root.addView(scroll,wide?new LinearLayout.LayoutParams(0,-1,1):new LinearLayout.LayoutParams(-1,0,1));
+        scroll.setFillViewport(true);
+        root.addView(scroll,new LinearLayout.LayoutParams(-1,-1));
         page=layout(LinearLayout.VERTICAL);
-        page.setPadding(dp(24),dp(18),dp(24),dp(24));
-        scroll.addView(page);
-        TextView title=text(page,PAGES[tab],32,INK);
-        title.setTypeface(null,Typeface.BOLD);
-        feedback=text(page,notice,15,MUTED);
+        int pad=dp(wideLayout?width/22:16);
+        page.setPadding(pad,dp(wideLayout?24:14),pad,dp(22));
+        scroll.addView(page,new ScrollView.LayoutParams(-1,-2));
+        if(tab!=0 && tab!=IDLE){
+            LinearLayout bar=row(page);
+            bar.addView(pill("〈 返回",Color.TRANSPARENT,INK,18,this::back),new LinearLayout.LayoutParams(dp(100),-2));
+            bar.addView(label(PAGES[tab],wideLayout?30:22,INK),weight(-2,1,0));
+            if(wideLayout) bar.addView(pill("首页",Color.TRANSPARENT,INK,18,()->select(0)),new LinearLayout.LayoutParams(dp(100),-2));
+        }
+        feedback=text(page,notice,16,MUTED);
+        feedback.setGravity(Gravity.CENTER);
+        feedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         feedback.setVisibility(notice.isEmpty()?View.GONE:View.VISIBLE);
-        wideLayout=wide;
         switch(tab) {
             case 0: today(); break;
             case 1: planning(); break;
@@ -233,33 +355,407 @@ public class MainActivity extends Activity {
             case 3: mood(); break;
             case 4: assistant(); break;
             case 5: devices(); break;
+            case SETTINGS: settings(); break;
+            case DISPLAY: displayOptions(); break;
+            case BOX: inventory(); break;
+            case IDLE: idle(); break;
+            case PICK: medicines(); break;
+            case MEASURE: measurements(); break;
+            case PRIVACY: privacy(); break;
         }
         setContentView(root);
+        if(Build.VERSION.SDK_INT>=33) updateBackNavigation();
     }
-    private void select(int index) { if(index!=3) moodPreview=false; tab=index; notice=""; render(); }
+    private Object backAction;
+    @android.annotation.TargetApi(33)
+    private void updateBackNavigation(){
+        if(backAction!=null) getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback)backAction);
+        backAction=null;
+        if(tab!=0){
+            android.window.OnBackInvokedCallback callback=this::back;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,callback);
+            backAction=callback;
+        }
+    }
+    private void back(){
+        if(tab==DISPLAY||tab==PRIVACY) select(SETTINGS);
+        else if(tab==0) super.onBackPressed();
+        else select(0);
+    }
+    @Override public void onBackPressed(){back();}
+    private void select(int index) {
+        if(tab==4 && question!=null) spoken=value(question);
+        if(index!=3) moodPreview=false;
+        tab=index; notice=""; render();
+    }
     private void message(String value) {
         notice=value;
         if (feedback!=null) { feedback.setText(value); feedback.setVisibility(View.VISIBLE); }
     }
-    private void today() {
-        LinearLayout[] columns=sections();
-        LinearLayout hero=card(columns[0],null);
-        hero.setBackground(shape(0xff196655,24));
-        text(hero,"今日用药",20,Color.WHITE);
-        text(hero,LocalDate.now().toString(),34,Color.WHITE).setTypeface(null,Typeface.BOLD);
-        text(hero,"计划 " + plans.length()+" 项  ·  设备 "+(token.isEmpty()?"未连接":prefs.getString("device","未绑定")),16,0xffddf1e8);
-        LinearLayout list=card(columns[1],"每日安排");
-        if (plans.length()==0) text(list,"添加计划后，这里会显示用药时间。",17,MUTED);
-        for (int i=0;i<plans.length();i++) {
-            JSONObject plan=plans.optJSONObject(i);
-            if (plan!=null) text(list,planText(plan),17,INK);
+    private String greeting(){
+        int hour=LocalTime.now().getHour();
+        String name=prefs.getString("nickname","");
+        return (hour<6?"凌晨好":hour<12?"早上好":hour<18?"下午好":"晚上好")+(name.isEmpty()?"":"，"+name)+"！";
+    }
+    private ZoneId planZone(){return ZoneId.of(prefs.getString("planTimezone",ZoneId.systemDefault().getId()));}
+    private Set<String> recordedToday(){
+        Set<String> done=new HashSet<>();
+        ZoneId zone=planZone();
+        LocalDate today=LocalDate.now(zone);
+        for(int i=0;i<takes.length();i++){
+            JSONObject r=takes.optJSONObject(i);
+            if(r==null||!"taken".equals(r.optString("type"))) continue;
+            try{
+                if(today.equals(Instant.parse(r.getString("at")).atZone(zone).toLocalDate()))
+                    done.add(r.optString("planId"));
+            }catch(Exception ignored){}
         }
-        button(list,"查看用药计划",()->select(1));
+        return done;
+    }
+    private List<JSONObject> daily(){
+        List<JSONObject> list=new ArrayList<>();
+        for(int i=0;i<plans.length();i++){
+            JSONObject p=plans.optJSONObject(i);
+            if(p!=null && p.optBoolean("enabled",true)) list.add(p);
+        }
+        list.sort(Comparator.comparing(p->p.optString("time")));
+        return list;
+    }
+    private void today(){
+        int h=getResources().getConfiguration().screenHeightDp;
+        int w=getResources().getConfiguration().screenWidthDp;
+        int unit=Math.max(56,Math.min(108,Math.min(w/12,(h-62)/7)));
+        Set<String> times=new HashSet<>(),done=recordedToday();
+        List<JSONObject> list=daily();
+        for(JSONObject p:list) if(!done.contains(p.optString("id"))) times.add(p.optString("time"));
+        LinearLayout top=row(page);
+        int avatar=wideLayout?unit:60;
+        top.addView(art(R.drawable.avatar),new LinearLayout.LayoutParams(dp(avatar),dp(avatar)));
+        LinearLayout welcome=layout(LinearLayout.VERTICAL);
+        top.addView(welcome,weight(-2,1,14));
+        text(welcome,greeting(),wideLayout?29:22,INK).setTypeface(null,Typeface.BOLD);
+        text(welcome,LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("M 月 d 日  EEEE",Locale.CHINA)),wideLayout?19:16,MUTED);
+        tap(welcome,()->select(SETTINGS));
+        TextView count=label(list.isEmpty()?"添加今日用药计划":times.isEmpty()?"今日计划均已记录":"今日未记录用药 "+times.size()+" 次",wideLayout?25:18,INK);
+        count.setMinHeight(dp(48));tap(count,()->select(1));
+        (wideLayout?top:page).addView(count);
+        int space=wideLayout?unit/2:16;
+        gap(page,space);
+        LinearLayout body=wideLayout?row(page):page;
+        LinearLayout left=layout(LinearLayout.VERTICAL);
+        body.addView(left,wideLayout?weight(-2,1,0):new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout eat=row(left);
+        eat.setGravity(Gravity.CENTER);eat.setMinimumHeight(dp(wideLayout?unit*2:94));
+        eat.setBackground(shape(contrast?INK:0xffb2c6ad,36));
+        eat.addView(label("吃 药",wideLayout?46:32,Color.WHITE));
+        FrameLayout capsule=new FrameLayout(this);
+        capsule.setBackground(shape(Color.WHITE,25));
+        View tip=new View(this);tip.setBackground(shape(contrast?0xff6bb7cc:accent,25));
+        capsule.addView(tip,new FrameLayout.LayoutParams(dp(34),dp(34),Gravity.END));
+        LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(dp(74),dp(34));cp.leftMargin=dp(18);
+        eat.addView(capsule,cp);tap(eat,()->select(PICK));
+        gap(left,wideLayout?unit/3:14);
+        TextView measure=pill("测 量",0xffa9d7ea,contrast?INK:0xff50789b,wideLayout?39:29,()->select(MEASURE));
+        measure.setMinHeight(dp(wideLayout?unit*5/3:84));measure.setBackground(shape(0xffa9d7ea,36));
+        left.addView(measure);
+        if(!wideLayout) gap(body,14);
+        LinearLayout chat=layout(LinearLayout.HORIZONTAL);
+        GradientDrawable panel=shape(0xffeff7fc,30);panel.setStroke(dp(2),INK);
+        chat.setBackground(panel);
+        chat.setPadding(dp(12),dp(wideLayout?unit/2:18),dp(16),dp(18));
+        if(wideLayout) chat.setMinimumHeight(dp(unit*2+unit/3+unit*5/3));
+        body.addView(chat,wideLayout?weight(-2,1,unit/2):new LinearLayout.LayoutParams(-1,-2));
+        int robot=wideLayout?Math.min(w/8,172):92;
+        chat.addView(art(R.drawable.kangkang),new LinearLayout.LayoutParams(dp(robot),dp(robot*5/6)));
+        LinearLayout words=layout(LinearLayout.VERTICAL);
+        chat.addView(words,weight(-2,1,10));
+        text(words,"我是康康，点这里就可以和我对话哦～",wideLayout?22:18,INK).setTypeface(null,Typeface.BOLD);
+        gap(words,wideLayout?16:4);
+        text(words,"我可以陪您聊聊天，也可以帮您识字。",wideLayout?19:16,MUTED);
+        tap(chat,()->select(4));
+        gap(page,space);
+        String[] titles={"查询","健康报告","SOS 紧急呼叫","药箱信息","设置"};
+        int[] links={2,3,-1,BOX,SETTINGS};
+        LinearLayout line=null;
+        boolean single=wideLayout && w>=900*scale;
+        for(int i=0;i<5;i++){
+            boolean start=i==0||(!single&&i==3);
+            if(start){if(i!=0)gap(page,12);line=row(page);}
+            int target=links[i];
+            TextView b=pill(titles[i],i==2?0xff97073c:actionBlue,Color.WHITE,wideLayout?20:16,()->{if(target<0) sos();else select(target);});
+            b.setMinHeight(dp(wideLayout?unit:72));
+            line.addView(b,weight(-1,1,start?0:single?unit/3:10));
+        }
+        page.setGravity(Gravity.CENTER_VERTICAL);
+    }
+
+    private void idle(){
+        page.setGravity(Gravity.CENTER);
+        TextClock clock=new TextClock(this);clock.setFormat24Hour("HH:mm");clock.setFormat12Hour("HH:mm");
+        clock.setTextColor(INK);clock.setTypeface(null,Typeface.BOLD);clock.setTextSize(68);
+        clock.setGravity(Gravity.CENTER);page.addView(clock);
+        gap(page,16);
+        page.addView(art(R.drawable.kangkang),new LinearLayout.LayoutParams(-1,dp(wideLayout?270:180)));
+        page.addView(label("轻触屏幕唤醒康康",22,MUTED));
+        tap(page,()->select(0));
+    }
+    private void settings(){
+        LinearLayout group=card(page,null);
+        button(group,"显示设置　·　字号与色彩",()->select(DISPLAY));
+        button(group,"屏幕亮度　·　系统显示设置",()->system(android.provider.Settings.ACTION_DISPLAY_SETTINGS));
+        button(group,"语音音量　·　系统声音设置",()->system(android.provider.Settings.ACTION_SOUND_SETTINGS));
+        button(group,"我的称呼　·　"+prefs.getString("nickname","未设置"),()->profile(false));
+        button(group,"紧急联系人　·　"+(prefs.getString("contact","").isEmpty()?"未设置":"已设置"),()->profile(true));
+        button(group,"连接家庭网络与设备",()->select(5));
+        button(group,"隐私与拍摄说明",()->select(PRIVACY));
+        button(group,"进入待机时钟",()->select(IDLE));
+    }
+    private void system(String action){
+        try{startActivity(new Intent(action));}catch(ActivityNotFoundException e){message("请在平板系统设置中打开此选项。");}
+    }
+    private void profile(boolean phone){
+        String key=phone?"contact":"nickname";
+        EditText input=new EditText(this);
+        input.setSingleLine(true);input.setText(prefs.getString(key,""));
+        input.setInputType(phone?android.text.InputType.TYPE_CLASS_PHONE:android.text.InputType.TYPE_CLASS_TEXT);
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(phone?22:10)});
+        AlertDialog edit=new AlertDialog.Builder(this).setTitle(phone?"紧急联系人号码":"希望康康怎么称呼您？")
+            .setMessage("仅保存在本机，清空后保存即可移除。").setView(input)
+            .setNegativeButton("取消",null).setPositiveButton("保存",null).show();
+        edit.getButton(-1).setOnClickListener(v->{
+            String s=value(input);
+            if(phone&&!s.isEmpty()&&!s.matches("[+]?[0-9]{3,20}")){input.setError("请输入有效电话号码");return;}
+            prefs.edit().putString(key,s).apply();
+            edit.dismiss();notice="偏好已保存";render();
+        });
+    }
+    private void sos(){
+        String number=prefs.getString("contact","");
+        if(number.isEmpty()){profile(true);return;}
+        new AlertDialog.Builder(this).setTitle("联系紧急联系人？").setMessage(number+"\n将在拨号界面由您确认呼叫。")
+            .setNegativeButton("取消",null).setPositiveButton("打开拨号",(d,i)->{
+                try{startActivity(new Intent(Intent.ACTION_DIAL,Uri.fromParts("tel",number,null)));}
+                catch(ActivityNotFoundException e){new AlertDialog.Builder(this).setTitle("平板没有拨号应用")
+                    .setMessage("请用手机拨打 "+number).setPositiveButton("知道了",null).show();}
+            }).show();
+    }
+    private void displayOptions(){
+        String[] keys={"font","palette"};
+        String[][] options={{"标准","大号","特大"},{"标准配色","高对比","柔和配色"}};
+        int[] selected={prefs.getInt(keys[0],0),prefs.getInt(keys[1],0)};
+        for(int j=0;j<2;j++){
+            final int k=j;
+            gap(page,26);
+            text(page,j==0?"文字大小":"屏幕对比度",22,INK).setTypeface(null,Typeface.BOLD);
+            LinearLayout group=row(page);
+            TextView[] buttons=new TextView[3];
+            Runnable mark=()->{
+                for(int i=0;i<3;i++){
+                    boolean active=i==selected[k];
+                    buttons[i].setSelected(active);
+                    GradientDrawable bg=shape(active?INK:Color.WHITE,14);
+                    bg.setStroke(dp(1),INK);buttons[i].setBackground(bg);
+                    buttons[i].setTextColor(active?Color.WHITE:INK);
+                }
+            };
+            for(int i=0;i<3;i++){
+                final int n=i;
+                buttons[i]=pill(options[j][i],Color.WHITE,INK,wideLayout?21:16,()->{selected[k]=n;mark.run();});
+                group.addView(buttons[i],weight(-1,1,i==0?0:12));
+            }
+            mark.run();
+        }
+        gap(page,36);
+        page.addView(pill("应用设置",accent,contrast?Color.WHITE:INK,22,()->{
+            prefs.edit().putInt(keys[0],selected[0]).putInt(keys[1],selected[1]).apply();
+            notice="显示设置已更新";render();
+        }));
+    }
+    private void privacy(){
+        LinearLayout info=card(page,"拍照与识字");
+        text(info,"仅在您点击拍照或选图后读取图片。确认发送后，所选图片将交给已绑定的识字服务处理。",19,INK);
+        text(info,"语音转文字由系统识别服务处理，可能需要网络。只有点击发送才会把文字提交给康康。",19,INK);
+        text(info,"当前没有后台人脸识别或持续录音。",18,MUTED);
+        button(info,"返回首页",()->select(0));
+        button(info,"前往语音与识图",()->select(4));
+    }
+    private final RainClient rain=RainClient.INSTANCE;
+    private RainSnapshot displayedRain;
+    private boolean readingRain;
+
+    private void openRain(){
+        startActivity(new Intent(this,RainMakerActivity.class));
+    }
+    private boolean rainPage(){
+        return tab==BOX || tab==MEASURE || tab==5 || (tab==3 && !moodPreview);
+    }
+    private void refreshRain(){
+        RainSnapshot last=rain.snapshot;
+        if(last==null){openRain();return;}
+        if(readingRain)return;
+        readingRain=true;
+        message("正在读取 RainMaker 云端参数…");
+        rain.worker.execute(()->{
+            String error="";
+            try{
+                if(rain.snapshot==last && rain.signedIn())rain.read(last.node);
+            }catch(Exception failure){
+                error="读取失败，保留上次快照。请检查网络或重新登录。";
+            }
+            String result=error;
+            ui.post(()->{
+                readingRain=false;
+                if(isDestroyed() || !rainPage())return;
+                notice=result;
+                render();
+            });
+        });
+    }
+    private void rainPanel(LinearLayout parent,boolean sensors){
+        RainSnapshot s=rain.snapshot;
+        LinearLayout box=card(parent,null);
+        LinearLayout heading=row(box);
+        TextView title=label(sensors?"药箱测量":"RainMaker 药箱",21,INK);
+        title.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        heading.addView(title,weight(-2,1,0));
+        heading.addView(pill(s==null?"连接设备":"刷新",actionBlue,Color.WHITE,17,this::refreshRain),
+            new LinearLayout.LayoutParams(dp(114),-2));
+        if(s==null){
+            text(box,rain.signedIn()?"请选择设备并读取参数。":"登录 RainMaker 后可查看 BOX-3 云端数据。",16,MUTED);
+            return;
+        }
+        text(box,s.connectivity(),19,s.connected && s.linkUp()?GREEN:INK);
+        text(box,s.timestamp(),15,MUTED);
+        if(sensors){
+            rainValues(box,"心率",s.heart+" 次/分","血氧",s.oxygen+"%");
+            rainValues(box,"用户一称重",s.firstWeight,"用户二称重",s.secondWeight);
+            text(box,"称重单位未上报。此处为设备原值，不计入血氧趋势或服药记录。",15,MUTED);
+            if(tab==3)button(box,"测量与趋势",()->select(MEASURE));
+        }else{
+            text(box,"目标："+RainSnapshot.slotName(s.requestedSlot)+"　·　"+s.selection(),18,INK);
+            text(box,"服药提醒　用户一 "+RainSnapshot.reminder(s.firstReminder)+"　·　用户二 "+RainSnapshot.reminder(s.secondReminder),17,INK);
+            text(box,"云端定时任务 "+s.scheduleCount+"　·　设备时区 "+s.timezone,16,MUTED);
+            LinearLayout links=row(box);
+            links.addView(pill("查看回执",contrast?INK:0xffe6f2fa,contrast?Color.WHITE:INK,17,()->
+                new AlertDialog.Builder(this).setTitle("设备 "+s.node).setMessage(s.diagnostics()+
+                "\n选格不代表出药或服药。").setPositiveButton("知道了",null).show()),weight(-2,1,0));
+            links.addView(pill("设备与提醒",contrast?INK:0xffe6f2fa,contrast?Color.WHITE:INK,17,this::openRain),weight(-2,1,10));
+        }
+    }
+    private void rainValues(LinearLayout parent,String left,String a,String right,String b){
+        gap(parent,10);
+        LinearLayout pair=row(parent);
+        for(int i=0;i<2;i++){
+            LinearLayout cell=layout(LinearLayout.VERTICAL);
+            cell.setPadding(dp(12),dp(8),dp(12),dp(8));
+            cell.setBackground(shape(contrast?Color.WHITE:0xffedf6f3,14));
+            cell.addView(label(i==0?left:right,16,MUTED));
+            cell.addView(label(i==0?a:b,22,INK));
+            pair.addView(cell,weight(-2,1,i*10));
+        }
+    }
+
+    private void inventory(){
+        LinearLayout top=row(page);
+        top.addView(pill("用药计划",actionBlue,Color.WHITE,19,()->select(1)),weight(-1,1,0));
+        top.addView(pill("设备连接",actionBlue,Color.WHITE,19,()->select(5)),weight(-1,1,16));
+        gap(page,18);
+        rainPanel(page,false);
+        text(page,"药格安排　·　设备尚未提供余量，请核对实物",18,MUTED);
+        int columns=wideLayout?3:2;
+        LinearLayout line=null;
+        for(int i=1;i<=7;i++){
+            if((i-1)%columns==0){gap(page,14);line=row(page);}
+            Set<String> names=new LinkedHashSet<>();
+            for(JSONObject p:daily()) if(p.optInt("bay")==i) names.add(p.optString("name"));
+            boolean chosen=displayedRain!=null && displayedRain.selected() && displayedRain.receiptSlot==i;
+            TextView tile=pill(i+" 号药格"+(chosen?" · 上次选中":"")+"\n"+(names.isEmpty()?"暂无计划":String.join("、",names)),
+                chosen?GREEN:Color.WHITE,chosen?Color.WHITE:INK,19,()->select(1));
+            tile.setMinHeight(dp(108));line.addView(tile,weight(-2,1,(i-1)%columns==0?0:12));
+        }
+        for(int i=1;i<columns;i++) line.addView(new Space(this),weight(1,1,12));
+    }
+    private void medicines(){
+        List<JSONObject> list=daily();
+        Set<String> done=recordedToday();
+        text(page,list.isEmpty()?"还没有启用的用药计划":"按计划核对药品。请在实际服用后再记录，此处不会远程出药。",18,MUTED);
+        for(JSONObject p:list){
+            gap(page,12);
+            boolean recorded=done.contains(p.optString("id"));
+            TextView item=pill(planText(p)+(recorded?"　✓ 今日已记录":""),recorded?Color.WHITE:0xffe2f2fa,INK,20,
+                ()->{if(recorded)select(2);else reviewMedication(p);});
+            item.setMinHeight(dp(78));page.addView(item);
+        }
+        gap(page,18);button(page,"管理用药计划",()->select(1));
+    }
+    private void reviewMedication(JSONObject p){
+        LinearLayout box=layout(LinearLayout.VERTICAL);
+        box.setBackgroundColor(PAPER);box.setGravity(Gravity.CENTER);
+        box.setPadding(dp(16),dp(28),dp(16),dp(28));
+        box.addView(label("请核对取药信息",28,INK));gap(box,12);
+        box.addView(art(R.drawable.avatar),new LinearLayout.LayoutParams(dp(96),dp(96)));
+        gap(box,16);box.addView(label(planText(p),21,INK));
+        RainSnapshot s=rain.snapshot;
+        if(s!=null){
+            text(box,s.timestamp()+"\n"+s.selection(),16,MUTED);
+            if(s.selected() && s.receiptSlot!=p.optInt("bay"))
+                text(box,"上次选格与计划不同，请核对药格。",18,INK);
+        }
+        text(box,"请核对药格与实物。此页面不会控制药箱出药，取药后请在实际服用时再确认。",17,MUTED);
+        gap(box,18);
+        ScrollView scroll=new ScrollView(this);scroll.addView(box);
+        AlertDialog d=new AlertDialog.Builder(this).setView(scroll).create();
+        box.addView(pill("已服用，前往确认",accent,contrast?Color.WHITE:INK,20,()->{d.dismiss();confirmTaken(p);}));
+        box.addView(pill("返回",Color.TRANSPARENT,INK,17,d::dismiss));d.show();
+    }
+    private void confirmTaken(JSONObject p){
+        String id=p.optString("id");
+        LocalDate date=LocalDate.now(planZone());
+        AlertDialog confirm=new AlertDialog.Builder(this).setTitle("请核对药品和服药时间")
+            .setMessage(planText(p)+"\n\n仅在已实际服用后确认。此操作只添加一条人工记录。")
+            .setNegativeButton("取消",null).setPositiveButton("我已服用，确认记录",(d,i)->{
+                if(!date.equals(LocalDate.now(planZone()))||!daily().contains(p)||recordedToday().contains(id)){
+                    notice="计划或记录已变化，请重新核对。";render();return;
+                }
+                JSONObject entry=obj("id",UUID.randomUUID().toString(),"at",Instant.now().toString(),"name",p.optString("name"),
+                    "type","taken","source","manual","planId",id);
+                takes.put(entry);
+                SharedPreferences.Editor update=prefs.edit().putString("takes",takes.toString());
+                if(!token.isEmpty()){
+                    String queueKey="manual-outbox:"+syncScope();
+                    update.putString(queueKey,load(queueKey).put(entry).toString());
+                }
+                update.apply();select(2);
+                status("服药记录已保存",p.optString("name")+"　·　人工确认","好的",()->{});
+            }).show();
+        confirm.getButton(-1).setTextColor(INK);
+    }
+    private void status(String title,String detail,String action,Runnable next){
+        LinearLayout box=layout(LinearLayout.VERTICAL);
+        box.setBackgroundColor(PAPER);box.setGravity(Gravity.CENTER);
+        box.setPadding(dp(24),dp(24),dp(24),dp(24));
+        box.addView(label(title,28,INK));gap(box,22);
+        TextView check=label("✓",58,Color.WHITE);
+        check.setBackground(shape(0xff7b9375,60));box.addView(check,new LinearLayout.LayoutParams(dp(106),dp(106)));
+        gap(box,22);box.addView(label(detail,19,INK));gap(box,36);
+        ScrollView scroller=new ScrollView(this);scroller.addView(box);
+        AlertDialog dialog=new AlertDialog.Builder(this).setView(scroller).create();
+        box.addView(pill(action,accent,contrast?Color.WHITE:INK,20,()->{dialog.dismiss();next.run();}));
+        dialog.show();
     }
 
     private void planning() {
         LinearLayout local=card(page,"平板提醒");
         text(local,"每日按平板时间提醒。硬件自动出药由已确认接收计划的设备执行。",16,MUTED);
+        if(Build.VERSION.SDK_INT>=31){
+            reminderTimingControls=layout(LinearLayout.VERTICAL);
+            local.addView(reminderTimingControls);
+            text(reminderTimingControls,"App 在前台会到点弹窗。开启精确提醒可减少后台通知延迟。",16,MUTED);
+            button(reminderTimingControls,"开启精确提醒",()->startActivity(
+                new Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                    Uri.fromParts("package",getPackageName(),null))));
+            updateReminderTimingControls();
+        }
         button(local,"添加每日计划",this::editPlan);
         for (int i=0;i<plans.length();i++) {
             JSONObject plan=plans.optJSONObject(i);
@@ -341,6 +837,7 @@ public class MainActivity extends Activity {
         boolean firmwareApplied=revision.equals(payload.optString("appliedRevision"));
         notice=firmwareApplied?"药箱固件已回执当前计划。":"计划已保存到平板，等待药箱固件回执。";
         render();
+        if(tab==1 && !isFinishing()) status("用药计划已更新",notice,"好的，我知道了",()->{});
         if(payload.optBoolean("tabletSync") && !revision.equals(payload.optString("tabletRevision"))){
             String path=devicePath();
             run(api->api.post(path+"/plans/tablet-receipt",obj("revision",revision)), response->{
@@ -376,26 +873,21 @@ public class MainActivity extends Activity {
             takes=merge(takes,data.getJSONArray("items")); save("takes",takes); render();
         }));
         if(!token.isEmpty()) button(records,"上传人工服药记录",this::uploadManualRecords);
-        button(records,"手动确认一项服药",()->{
-            if(plans.length()==0){message("请先添加用药计划。");return;}
-            String[] choices=new String[plans.length()];
-            for(int i=0;i<choices.length;i++) choices[i]=planText(plans.optJSONObject(i));
-            new AlertDialog.Builder(this).setTitle("选择已服用的计划").setItems(choices,(d,i)->{
-                JSONObject p=plans.optJSONObject(i);
-                JSONObject entry=obj("id",UUID.randomUUID().toString(),"at",Instant.now().toString(),"name",p.optString("name"),
-                    "type","taken","source","manual","planId",p.optString("id"));
-                takes.put(entry);
-                if(!token.isEmpty()){
-                    String queueKey="manual-outbox:"+syncScope();
-                    JSONArray pending=load(queueKey);
-                    pending.put(entry);
-                    save(queueKey,pending);
-                }
-                save("takes",takes); render();
-            }).show();
-        });
-        recent(records,takes,r->r.optString("at")+"  "+r.optString("name")+"  "+r.optString("type")
-            +(r.optString("source").equals("manual")?" · 人工确认":" · 设备"));
+        button(records,"手动补录已服药",()->select(PICK));
+        if(takes.length()==0) text(records,"暂无服药记录",18,MUTED);
+        for(int i=takes.length()-1;i>=0 && i>=takes.length()-50;i--){
+            JSONObject r=takes.optJSONObject(i);
+            if(r==null) continue;
+            String when=r.optString("at");
+            try{when=Instant.parse(when).atZone(planZone()).format(java.time.format.DateTimeFormatter.ofPattern("MM月dd日  HH:mm"));}
+            catch(Exception ignored){}
+            String type=r.optString("type");
+            TextView entry=text(records,when+"　"+r.optString("name")+"　"+("taken".equals(type)?"已服用":type)
+                +("manual".equals(r.optString("source"))?" · 人工确认":" · 设备"),17,INK);
+            entry.setPadding(dp(12),dp(14),dp(12),dp(14));
+            if(i%2==0) entry.setBackground(shape(0xffeff7fc,12));
+        }
+        button(page,"测量与趋势",()->select(MEASURE));
         LinearLayout chart=card(page,"近 7 天已服药记录");
         int[] counts=new int[7];
         LocalDate today=LocalDate.now();
@@ -413,6 +905,9 @@ public class MainActivity extends Activity {
             ProgressBar bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
             bar.setMax(max); bar.setProgress(counts[i]); chart.addView(bar,new LinearLayout.LayoutParams(-1,dp(9)));
         }
+    }
+    private void measurements(){
+        rainPanel(page,true);
         LinearLayout baseline=card(page,"血氧与基线趋势");
         button(baseline,"录入外接血氧仪读数",this::enterSpo2);
         button(baseline,"同步传感器历史",()->run(api->api.get(devicePath()+"/samples?days=30"),data->{
@@ -479,6 +974,7 @@ public class MainActivity extends Activity {
         LocalDate today=LocalDate.now();
         ZoneId zone=ZoneId.systemDefault();
         MoodTrend trend=MoodTrend.evaluate(moodPreview?sampleMoods(today,zone):moods,today,zone);
+        if(!moodPreview)rainPanel(columns[0],true);
         LinearLayout preview=card(columns[0],moodPreview?"示例数据预览":"周报演示");
         if(moodPreview) text(preview,"当前展示 35 天的虚构自评。退出后回到真实记录。",16,MUTED);
         button(preview,moodPreview?"退出示例预览":"查看 35 天示例数据",()->{
@@ -621,7 +1117,7 @@ public class MainActivity extends Activity {
             int fresh=AlertSync.deliver(this,device(),items);
             if(fresh>0 || tab==3) message(fresh+" 条新提醒。");
             if(showDetails && tab==3 && getWindow().getDecorView().hasWindowFocus()){
-                new AlertDialog.Builder(this).setTitle("分级提醒").setMessage(alertsText(items)).setPositiveButton("关闭",null).show();
+                showAlerts(items);
             }
         });
     }
@@ -634,16 +1130,89 @@ public class MainActivity extends Activity {
         return text.length()==0?"暂无记录。":text.toString();
     }
 
+    private String xiaoheSid="", bridgeKey="";
+    private JSONObject pairing(){
+        if(!BuildConfig.DEBUG) return null;
+        try {
+            File file=new File(getFilesDir(),"xiaohe.json");
+            JSONObject pair=new JSONObject(new String(java.nio.file.Files.readAllBytes(file.toPath()),"UTF-8"));
+            if(!"live".equals(pair.optString("mode")))throw new JSONException("Inactive pairing");
+            if(!pair.getString("key").equals(bridgeKey)){
+                bridgeKey=pair.getString("key");
+                xiaoheSid=""; answer=""; spoken="";
+            }
+            return pair;
+        }catch(Exception ignored){
+            if(!bridgeKey.isEmpty()){bridgeKey="";xiaoheSid="";answer="";spoken="";}
+            return null;
+        }
+    }
+    private void xiaohe(String prompt,boolean end){
+        if(busy>0)return;
+        String key=bridgeKey, sid=xiaoheSid;
+        busy++;
+        message("正在连接小禾…");
+        worker.execute(()->{
+            String result, next=sid;
+            boolean success=false;
+            try(android.net.LocalSocket socket=new android.net.LocalSocket()){
+                socket.connect(new android.net.LocalSocketAddress("pillbox_xiaohe"));
+                socket.setSoTimeout(65000);
+                JSONObject req=obj("key",key,"session_id",sid,"message",prompt,"end",end,
+                        "request_id",UUID.randomUUID().toString());
+                socket.getOutputStream().write((req.toString()+"\n").getBytes("UTF-8"));
+                String line=new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream(),"UTF-8")).readLine();
+                JSONObject response=new JSONObject(line);
+                int status=response.getInt("status");
+                if(status==200){
+                    JSONObject data=response.getJSONObject("data");
+                    result=end?"":data.getString("reply");
+                    next=end?"":data.getString("session_id");
+                    if(data.optBoolean("need_human_assistance"))result+="\n请联系家人或身边的人寻求帮助。";
+                    if("mock".equals(data.optString("data_mode")) || result.startsWith("【模拟】"))throw new JSONException("Unexpected response");
+                    success=true;
+                }else if(response.optBoolean("offline"))result="小禾服务暂时离线（"+status+"），消息未发送。";
+                else if(status==404){next="";result="会话已失效，请重新描述。";}
+                else if(status==401||status==403) result="小禾授权失效，请检查电脑端配置。";
+                else if(status==422)result="小禾无法处理这条消息，请换一种说法。";
+                else result="小禾服务异常（"+status+"），请先核对提醒状态，避免重复创建。";
+            }catch(Exception error){result="未收到小禾回复，请检查电脑端服务和 USB 调试连接。";}
+            String reply=result, session=next;
+            boolean done=success;
+            ui.post(()->{
+                busy--;
+                if(isDestroyed()||!key.equals(bridgeKey))return;
+                xiaoheSid=session;
+                answer=reply;
+                if(done && spoken.equals(prompt))spoken="";
+                notice="";
+                if(tab==4)render();
+            });
+        });
+    }
     private void assistant() {
+        JSONObject pair=pairing();
+        LinearLayout intro=row(page);
+        int side=wideLayout?144:86;
+        intro.addView(art(R.drawable.kangkang),new LinearLayout.LayoutParams(dp(side),dp(side)));
+        intro.addView(label(answer.isEmpty()?"今天过得怎么样？有什么想和我聊的吗？":answer,20,INK),weight(-2,1,16));
         LinearLayout voice=card(page,"语音与问答");
+        if(pair!=null)text(voice,"小禾 · 临时测试通道，请勿输入隐私信息。提醒不会同步到平板闹钟。",16,MUTED);
+        else if(BuildConfig.DEBUG)text(voice,"小禾尚未连接，请在电脑端启动对话服务并重新进入此页。",16,MUTED);
         question=field(voice,"输入文字，或使用平板麦克风",spoken,1);
         button(voice,"语音转文字",this::startSpeech);
         button(voice,"发送给助手",()->{
             spoken=value(question); if(spoken.isEmpty()){message("请输入文字。");return;}
             String prompt=spoken;
+            if(pair!=null){xiaohe(prompt,false);return;}
+            if(BuildConfig.DEBUG){message("小禾尚未连接，消息未发送。");return;}
             run(api->api.post("/v1/chat",obj("deviceId",device(),"text",prompt)),data->{answer=data.getString("reply");render();});
         });
-        if(!answer.isEmpty()) text(voice,answer,18,INK);
+        button(voice,"结束对话",()->{
+            if(recognizer!=null){recognizer.destroy();recognizer=null;}
+            if(pair!=null&&!xiaoheSid.isEmpty())xiaohe("",true);
+            question.setText("");spoken="";answer="";select(0);
+        });
         LinearLayout camera=card(page,"图像转文字");
         text(camera,"拍摄文字或从相册选图，确认后发送到 OCR 服务。",16,MUTED);
         button(camera,"拍照识字",this::capture);
@@ -663,7 +1232,10 @@ public class MainActivity extends Activity {
             public void onRmsChanged(float v){}
             public void onBufferReceived(byte[] b){}
             public void onEndOfSpeech(){message("正在识别");}
-            public void onError(int code){message("语音识别失败（"+code+"）");}
+            public void onError(int code){
+                if(tab==4) message(code==SpeechRecognizer.ERROR_SPEECH_TIMEOUT || code==SpeechRecognizer.ERROR_NO_MATCH?
+                    "我在这儿，慢慢说。点「语音转文字」再试一次。":"语音识别失败（"+code+"）");
+            }
             public void onPartialResults(Bundle b){}
             public void onEvent(int e,Bundle b){}
             public void onResults(Bundle b){
@@ -810,7 +1382,8 @@ public class MainActivity extends Activity {
     }
 
     private void devices() {
-        LinearLayout cloud=card(page,"连接药箱");
+        rainPanel(page,false);
+        LinearLayout cloud=card(page,"家庭药箱后端");
         if(token.isEmpty()){
             boolean predefined=!BuildConfig.DEFAULT_SERVER_URL.isEmpty();
             EditText code=field(cloud,predefined?"安装码":"管理员给的完整安装链接","",1);
@@ -821,6 +1394,7 @@ public class MainActivity extends Activity {
                     start(setup.address,"",api->api.post("/v1/activate",setup.body),data->{
                         useConnection(Connection.activate(this,setup,data));
                         tab=0;notice="药箱已连接。";render();
+                        status("设备绑定成功！","已连接药箱服务","进入首页",()->{});
                         if(plans.length()==0) run(api->api.get(devicePath()+"/plans"),this::applyPlans);
                     });
                 }catch(Exception invalid){message(invalid.getMessage());}
@@ -828,7 +1402,7 @@ public class MainActivity extends Activity {
         }else{
             text(cloud,"已绑定  "+prefs.getString("device",""),17,INK);
             button(cloud,"查询设备状态",()->run(api->api.get(devicePath()+"/status"),data->{
-                notice="在线："+data.getBoolean("online")+"  ·  配网状态："+data.optString("provisioningState");
+                notice="家庭后端已连接　·　固件心跳"+(data.getBoolean("online")?"在线":"离线")+"　·　配网状态："+data.optString("provisioningState");
                 render();
             }));
             button(cloud,AlertSync.enabled(this)?"关闭后台提醒检查":"开启后台提醒检查",()->{
@@ -847,9 +1421,6 @@ public class MainActivity extends Activity {
                 }).show());
         }
         button(cloud,"打开系统 Wi-Fi 设置",()->startActivity(new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)));
-        LinearLayout lab=card(page,"RainMaker 空箱联调");
-        text(lab,"使用已绑定 BOX-3 的 RainMaker 账号检查在线、药格和提醒开关。",16,MUTED);
-        button(lab,"打开联调面板",()->startActivity(new Intent(this,RainMakerActivity.class)));
     }
 
     private String device() {
@@ -924,15 +1495,15 @@ public class MainActivity extends Activity {
         return card;
     }
     private TextView text(LinearLayout parent,String value,int size,int color){
-        TextView t=new TextView(this); t.setText(value);t.setTextSize(size);t.setTextColor(color);t.setPadding(0,dp(5),0,dp(5));parent.addView(t);return t;
+        TextView t=new TextView(this); t.setText(value);t.setTextSize(size*scale);t.setTextColor(color);t.setPadding(0,dp(5),0,dp(5));parent.addView(t);return t;
     }
     private EditText field(LinearLayout parent,String hint,String value,int type){
-        EditText f=new EditText(this);f.setSingleLine(true);f.setInputType(type);f.setHint(hint);f.setText(value);f.setTextSize(17);parent.addView(f);return f;
+        EditText f=new EditText(this);f.setSingleLine(true);f.setInputType(type);f.setHint(hint);f.setText(value);f.setTextSize(17*scale);parent.addView(f);return f;
     }
     private String value(EditText edit){return edit.getText().toString().trim();}
     private void button(LinearLayout parent,String value,Runnable action){
-        Button b=new Button(this);b.setText(value);b.setAllCaps(false);b.setTextColor(GREEN);b.setTextSize(16);
-        b.setBackground(shape(0xffe4f0e8,12));b.setMinHeight(dp(48));
+        Button b=new Button(this);b.setText(value);b.setAllCaps(false);b.setTextColor(GREEN);b.setTextSize(17*scale);
+        b.setBackground(shape(contrast?INK:0xffe6f2fa,16));b.setTextColor(contrast?Color.WHITE:INK);b.setMinHeight(dp(56));
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);parent.addView(b,lp);
         b.setOnClickListener(v->{if(busy>0)message("请等待当前请求完成。");else action.run();});
     }
